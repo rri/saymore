@@ -1538,6 +1538,7 @@ impl Hub {
                 if k == "addrs" {
                     self.refresh_addresses();
                 }
+                crate::update::write_conf(&crate::identity::data_dir(), &self.store);
             }
         }
         let mut out = Frame::new(frame::ADMIN_STATE);
@@ -1557,10 +1558,13 @@ impl Hub {
             "upload_mbps",
             "addrs",
             "auto_update",
-            "last_update",
         ] {
             put(k, self.store.setting(k).unwrap_or_default());
         }
+        put(
+            "last_update",
+            crate::update::last(&crate::identity::data_dir()),
+        );
         put("usage_bytes", self.store.usage_bytes().to_string());
         put("sessions", self.sessions.len().to_string());
         put("call_cap", self.calls.cap(&self.store).to_string());

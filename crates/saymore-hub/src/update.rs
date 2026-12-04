@@ -89,19 +89,58 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
     }
 }
 
+/// Settings the updater needs, mirrored by the hub into `update.conf`. The updater runs as root
+/// and never opens the hub's database, so it can't leave root-owned database files behind.
+fn conf(dir: &Path) -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(dir.join("update.conf"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            l.split_once('=')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+pub fn write_conf(dir: &Path, store: &crate::store::Store) {
+    let text = format!(
+        "auto_update={}\napp_url={}\n",
+        store.setting("auto_update").unwrap_or_else(|| "on".into()),
+        store
+            .setting("app_url")
+            .unwrap_or_else(|| "https://saymore.fyi/".into())
+    );
+    let _ = std::fs::write(dir.join("update.conf"), text);
+}
+
+fn record(dir: &Path, what: &str) {
+    let _ = std::fs::write(
+        dir.join("last-update"),
+        format!("{} {what}\n", crate::hub::now_ms()),
+    );
+}
+
+pub fn last(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("last-update"))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 pub fn run(check_only: bool) -> Result<(), String> {
     let dir = crate::identity::data_dir();
-    let store = crate::store::Store::open(&dir)?;
+    let conf = conf(&dir);
     if !check_only
-        && store.setting("auto_update").as_deref() == Some("off")
+        && conf.get("auto_update").map(String::as_str) == Some("off")
         && std::env::var_os("SAYMORE_UPDATE_FORCE").is_none()
     {
         println!("automatic updates are off (saymore-hub set auto_update on)");
         return Ok(());
     }
     let key: [u8; 32] = unhex(RELEASE_KEY_HEX.trim()).ok_or("this build has no release key")?;
-    let base = store
-        .setting("app_url")
+    let base = conf
+        .get("app_url")
+        .cloned()
         .unwrap_or_else(|| "https://saymore.fyi/".into());
     let tmp = dir.join("update");
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -112,7 +151,7 @@ pub fn run(check_only: bool) -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
     if !newer(&m.version, current) {
         println!("up to date ({current})");
-        let _ = store.set_setting("last_update", &format!("{} checked", crate::hub::now_ms()));
+        record(&dir, &format!("checked {current}"));
         return Ok(());
     }
     let arch = std::env::consts::ARCH;
@@ -152,10 +191,7 @@ pub fn run(check_only: bool) -> Result<(), String> {
     let staged = me.with_extension("new");
     std::fs::copy(&new, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
     std::fs::rename(&staged, &me).map_err(|e| format!("{}: {e}", me.display()))?;
-    let _ = store.set_setting(
-        "last_update",
-        &format!("{} {}", crate::hub::now_ms(), m.version),
-    );
+    record(&dir, &format!("installed {}", m.version));
     println!("installed {} (was {current}); restarting", m.version);
     let _ = Command::new("systemctl")
         .args(["try-restart", "saymore-hub.service"])

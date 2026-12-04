@@ -114,6 +114,7 @@ fn run(args: &[String]) -> Result<(), String> {
             return Err(format!("unknown option {}", args[i]));
         }
     }
+    update::write_conf(&dir, &store);
     let mut hub = Hub::new(id, store, &bind)?;
     for a in hub.local_addrs() {
         println!("saymore-hub {} listening on {a}", env!("CARGO_PKG_VERSION"));
@@ -245,8 +246,9 @@ fn set(args: &[String]) -> Result<(), String> {
     if !KEYS.contains(&k.as_str()) {
         return Err(format!("unknown setting {k} (one of: {})", KEYS.join(", ")));
     }
-    let (_, store) = open()?;
+    let (dir, store) = open()?;
     store.set_setting(k, v)?;
+    update::write_conf(&dir, &store);
     println!("{k} = {v} (restart the service for it to take effect)");
     Ok(())
 }

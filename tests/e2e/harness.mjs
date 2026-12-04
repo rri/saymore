@@ -10,8 +10,7 @@ const ROOT = new URL('../../', import.meta.url).pathname;
 const HUB = process.env.SAYMORE_HUB_BIN ?? join(ROOT, 'target/debug/saymore-hub');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
-export function serveDist() {
-  const dist = join(ROOT, 'dist');
+export function serveDist(dist = join(ROOT, 'dist')) {
   const server = createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (p.endsWith('/')) p += 'index.html';

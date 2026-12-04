@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit -p web",
     "test": "node --test tests/unit/*.test.mjs",
     "e2e": "playwright test -c tests/e2e",
-    "check": "npm run typecheck && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && npm run build && npm test && npm run e2e"
+    "check": "npm run typecheck && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && npm run build && npm test && npm run e2e",
+    "release": "node scripts/release.mjs target/hub-bin"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

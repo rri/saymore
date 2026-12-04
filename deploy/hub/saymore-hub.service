@@ -1,0 +1,43 @@
+# The saymore hub (installed by install.sh as /etc/systemd/system/saymore-hub.service).
+[Unit]
+Description=saymore hub
+Documentation=https://saymore.fyi/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=saymore-hub
+Group=saymore-hub
+Environment=SAYMORE_HUB_DIR=/var/lib/saymore-hub
+StateDirectory=saymore-hub
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/saymore-hub run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# Sandboxing (check with `systemd-analyze security saymore-hub`): the hub needs its data
+# directory, UDP on its port, and UDP/TCP to the home router for port mapping.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

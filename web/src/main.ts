@@ -21,7 +21,7 @@ async function boot(): Promise<void> {
 /// The service worker checks each update against the signed release manifest and installs it
 /// only when the user agrees (D19).
 function registerServiceWorker(): void {
-  if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+  if (!('serviceWorker' in navigator) || !(location.protocol === 'https:' || location.hostname === 'localhost')) return;
   navigator.serviceWorker.register('sw.js').then((reg) => {
     const offer = (w: ServiceWorker): void => {
       const ch = new MessageChannel();
@@ -37,9 +37,11 @@ function registerServiceWorker(): void {
     });
     setInterval(() => void reg.update().catch(() => undefined), 6 * 3600 * 1000);
   });
+  // Reload only when an update the user accepted takes over, not on the very first install.
+  const hadController = !!navigator.serviceWorker.controller;
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!reloaded) {
+    if (hadController && !reloaded) {
       reloaded = true;
       location.reload();
     }

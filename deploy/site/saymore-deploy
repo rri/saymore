@@ -1,0 +1,56 @@
+#!/bin/sh
+# Installs the saymore.fyi site sent on stdin as a gzipped tar and switches to it:
+#
+#   saymore-deploy SHA256 COMMIT < site.tar.gz
+#
+# The deploy user's SSH key for saymore can run only this, through sudo (see README.md).
+# Each release is unpacked into its own directory; `current` is switched atomically, and the
+# previous release stays for an instant rollback.
+set -eu
+umask 022
+
+WWW=/mnt/data/saymore/www
+KEEP=5
+
+log() {
+	echo "saymore-deploy: $*"
+	logger -t saymore-deploy -- "$*" || true
+}
+fail() {
+	log "$*"
+	exit 1
+}
+
+sha=${1:-}
+commit=${2:-}
+echo "$sha" | grep -Eqx '[0-9a-f]{64}' || fail "usage: saymore-deploy SHA256 COMMIT < site.tar.gz"
+echo "$commit" | grep -Eqx '[0-9a-f]{40}' || fail "usage: saymore-deploy SHA256 COMMIT < site.tar.gz"
+
+install -d -m 755 "$WWW/releases"
+tmp=$(mktemp "$WWW/upload.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+head -c 200000000 >"$tmp"
+echo "$sha  $tmp" | sha256sum --check --status || fail "the upload's checksum doesn't match; nothing changed"
+
+dir=$WWW/releases/$(date -u +%Y%m%d-%H%M%S)-$(echo "$commit" | cut -c1-12)
+mkdir "$dir"
+if ! tar -xzf "$tmp" -C "$dir" --no-same-owner --no-same-permissions; then
+	rm -rf "$dir"
+	fail "couldn't unpack the upload; nothing changed"
+fi
+chmod -R u=rwX,go=rX "$dir"
+for f in index.html app.js sw.js saymore.wasm releases/manifest; do
+	[ -s "$dir/$f" ] || { rm -rf "$dir"; fail "the upload has no $f; nothing changed"; }
+done
+grep -q '^sig ' "$dir/releases/manifest" || { rm -rf "$dir"; fail "the release manifest isn't signed; nothing changed"; }
+
+prev=$(readlink "$WWW/current" 2>/dev/null || true)
+ln -sfn "$dir" "$WWW/current.new"
+mv -T "$WWW/current.new" "$WWW/current"
+log "deployed $commit (was ${prev:-nothing})"
+
+# Keep the newest releases; never delete the one now served or the previous one.
+ls -1dt "$WWW"/releases/*/ 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
+	old=${old%/}
+	[ "$old" = "$dir" ] || [ "$old" = "$prev" ] || rm -rf "$old"
+done

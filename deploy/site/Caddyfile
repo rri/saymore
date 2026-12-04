@@ -1,0 +1,24 @@
+# Added to /etc/caddy/Caddyfile on saymore.fyi.
+# Static files only (D26). No access log: Caddy logs requests only when asked to (P1).
+saymore.fyi {
+	root * /mnt/data/saymore/www/current
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+	# The service worker, the release manifest and the page itself are always revalidated, so an
+	# update is noticed; everything else is fingerprinted by the signed manifest.
+	@revalidate path / /index.html /sw.js /releases/manifest
+	header @revalidate Cache-Control "no-cache"
+	file_server
+}
+
+www.saymore.fyi {
+	redir https://saymore.fyi{uri} permanent
+}

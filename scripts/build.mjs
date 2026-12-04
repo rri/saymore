@@ -24,11 +24,15 @@ const version = pkg.version;
 const releasePub = readFileSync(join(ROOT, 'release.pub'), 'utf8').trim();
 
 execFileSync('python3', [join(ROOT, 'scripts/gen-frames.py'), '--check'], { stdio: 'inherit' });
-execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '-p', 'saymore-wasm'], { cwd: ROOT, stdio: 'inherit' });
+// In the browser-test container there's no Rust toolchain: reuse the WASM from the web job.
+const skipWasm = process.env.SAYMORE_SKIP_WASM_BUILD === '1' && existsSync(join(DIST, 'saymore.wasm'));
+const wasm = skipWasm ? readFileSync(join(DIST, 'saymore.wasm')) : null;
+if (!skipWasm) execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '-p', 'saymore-wasm'], { cwd: ROOT, stdio: 'inherit' });
 
 rmSync(DIST, { recursive: true, force: true });
 mkdirSync(DIST, { recursive: true });
-copyFileSync(join(ROOT, 'target/wasm32-unknown-unknown/release/saymore_wasm.wasm'), join(DIST, 'saymore.wasm'));
+if (wasm) writeFileSync(join(DIST, 'saymore.wasm'), wasm);
+else copyFileSync(join(ROOT, 'target/wasm32-unknown-unknown/release/saymore_wasm.wasm'), join(DIST, 'saymore.wasm'));
 
 const common = { bundle: true, minify: true, target: 'es2022', legalComments: 'none', charset: 'utf8', logLevel: 'warning' };
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/main.ts')], outfile: join(DIST, 'app.js'), format: 'esm', define: { 'globalThis.SAYMORE_VERSION': JSON.stringify(version) } });

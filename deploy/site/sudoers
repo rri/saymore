@@ -1,0 +1,3 @@
+# /etc/sudoers.d/saymore-deploy on saymore.fyi (root, 440).
+Defaults:deploy !use_pty
+deploy ALL=(root) NOPASSWD: /usr/local/sbin/saymore-deploy

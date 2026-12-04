@@ -1,0 +1,13 @@
+# Installs verified hub updates (D29). Run by saymore-hub-update.timer.
+[Unit]
+Description=Update the saymore hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=SAYMORE_HUB_DIR=/var/lib/saymore-hub
+ExecStart=/usr/local/bin/saymore-hub update
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
