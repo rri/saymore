@@ -60,6 +60,8 @@ export class HubConn {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   private localFp: Bytes = new Uint8Array(32);
+  private lastRx = Date.now();
+  private keepalive: ReturnType<typeof setInterval> | null = null;
   readonly key: string;
 
   constructor(
@@ -95,6 +97,7 @@ export class HubConn {
       this.send({ t: F.HELLO, vals: [concat(body, sig), this.me.log()] });
     };
     dc.onmessage = (e) => {
+      this.lastRx = Date.now();
       let f: Frame;
       try {
         f = decodeFrame(new Uint8Array(e.data as ArrayBuffer));
@@ -118,6 +121,12 @@ export class HubConn {
         this.hubPool = eq(parsed.pool, new Uint8Array(32)) ? null : parsed.pool;
         this.member = f.vals[2] === 1;
         this.state = 'open';
+        // ICE keeps answering even if the hub restarted and lost this session, so silence on
+        // the data channel is the signal to reconnect.
+        this.keepalive = setInterval(() => {
+          if (Date.now() - this.lastRx > 25_000) this.close();
+          else this.send({ t: F.PING, vals: [] });
+        }, 8_000);
         this.onState(this);
       }
       this.onFrame(this, f);
@@ -141,6 +150,7 @@ export class HubConn {
   close(): void {
     if (this.state === 'closed') return;
     this.state = 'closed';
+    if (this.keepalive) clearInterval(this.keepalive);
     try {
       this.dc?.close();
       this.pc?.close();

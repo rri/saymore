@@ -95,6 +95,8 @@ export interface Msg {
   pool: string;
   status: 'pending' | 'hub' | 'delivered' | 'read' | 'received';
   read?: boolean;
+  /// Hubs known to hold this message.
+  hubs?: string[];
 }
 export interface Issued {
   secret: string;
@@ -123,8 +125,18 @@ export const app = {
   proposals: new Map<string, { op: Op; token: string }>(),
   hubAdmin: new Map<string, Record<string, string>>(),
   notices: [] as { id: number; text: string; kind: 'info' | 'error' }[],
-  call: null as null | { conv: string; hub: string; pc: RTCPeerConnection; local: MediaStream; remote: Map<string, MediaStream>; participants: string[] },
-  incomingCalls: new Map<string, { from: string; ts: number }>(),
+  call: null as null | {
+    conv: string;
+    hub: string;
+    pc: RTCPeerConnection;
+    local: MediaStream;
+    remote: Map<string, MediaStream>;
+    participants: string[];
+    /// Direct device-to-device (D2) rather than through the hub's SFU.
+    direct?: { peer: Bytes };
+    video: boolean;
+  },
+  incomingCalls: new Map<string, { from: string; ts: number; fromKey?: Bytes; offer?: string; video?: boolean }>(),
   blobUrls: new Map<string, string>(),
   transfers: new Map<string, { done: number; total: number }>(),
   pendingLink: null as null | { kind: 'i' | 'r' | 'h'; data: Bytes },
@@ -701,13 +713,18 @@ async function onMessage(c: HubConn, convId: string, cursor: number, bytes: Byte
   const list = app.msgs.get(convId) ?? [];
   const existing = list.find((x) => x.id === id);
   if (existing) {
-    if (existing.status === 'pending') {
-      existing.status = 'hub';
+    const hubs = new Set(existing.hubs ?? []);
+    if (existing.status === 'pending' || !hubs.has(c.key)) {
+      if (existing.status === 'pending') existing.status = 'hub';
+      hubs.add(c.key);
+      existing.hubs = [...hubs];
       await db.put('msgs', id, existing);
     }
+    replicate(conv, existing);
   } else {
     const mine = pool === myPool();
-    const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool, status: mine ? 'hub' : 'received' };
+    const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool, status: mine ? 'hub' : 'received', hubs: [c.key] };
+    replicate(conv, msg);
     list.push(msg);
     list.sort((a, b) => a.ts - b.ts);
     app.msgs.set(convId, list);
@@ -734,6 +751,15 @@ async function onMessage(c: HubConn, convId: string, cursor: number, bytes: Byte
     }
   }
   await saveConv(conv);
+}
+
+/// Hands a message to the conversation's other hubs that don't have it yet, so every
+/// participant hub ends up with the full conversation (D8).
+function replicate(conv: Conv, m: Msg): void {
+  const have = new Set(m.hubs ?? []);
+  for (const h of convHubs(conv)) {
+    if (!have.has(h.key)) h.send({ t: F.MSG, vals: [m.bytes] });
+  }
 }
 
 const receiptQueue = new Map<string, Set<string>>();
@@ -1096,12 +1122,24 @@ export async function blobUrl(convId: string, hash: Bytes, mime: string): Promis
     return u;
   }
   const conv = app.convs.get(convId)!;
-  const hub = convHubs(conv)[0];
-  if (!hub) throw new Error('No hub for this conversation is online.');
-  return new Promise((resolve, reject) => {
-    downloads.set(key, { parts: [], got: 0, total: 0, mime, resolve, reject, hub });
-    hub.send({ t: F.BLOB_GET, vals: [hash, 0] });
-  });
+  const hubs = convHubs(conv);
+  if (!hubs.length) throw new Error('No hub for this conversation is online.');
+  let lastErr: Error | null = null;
+  // Try each hub in turn: an attachment may be on only some of them.
+  for (const hub of hubs) {
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        downloads.set(key, { parts: [], got: 0, total: 0, mime, resolve, reject, hub });
+        const err = waitFor(hub, [F.ERROR], 15_000);
+        err.then((f) => reject(new Error(new TextDecoder().decode(f.vals[1] as Bytes)))).catch(() => undefined);
+        hub.send({ t: F.BLOB_GET, vals: [hash, 0] });
+      });
+    } catch (e) {
+      downloads.delete(key);
+      lastErr = e as Error;
+    }
+  }
+  throw lastErr ?? new Error('No hub has this attachment.');
 }
 
 function onBlobData(f: Frame): void {
@@ -1151,14 +1189,32 @@ export async function removeHub(hubKey: Bytes): Promise<void> {
 
 export async function startCall(convId: string, video: boolean): Promise<void> {
   const conv = app.convs.get(convId)!;
-  const own = new Set(ownTickets().map((t) => hex(t.hub)));
-  const hubs = convHubs(conv).sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)));
-  const hub = hubs[0];
+  const hub = callHub(conv);
   if (!hub) throw new Error('No hub for this conversation is online.');
+  const incoming = app.incomingCalls.get(convId);
+  app.incomingCalls.delete(convId);
   const local = await navigator.mediaDevices.getUserMedia({ audio: true, video });
-  const pc = new RTCPeerConnection();
+  // 1:1 calls try a direct path first (D2); the hub only helps the two devices find each other.
+  if (conv.kind === 1 && incoming?.offer && incoming.fromKey) return answerDirect(conv, hub, local, video, incoming.fromKey, incoming.offer);
+  if (conv.kind === 1 && !incoming) return offerDirect(conv, hub, local, video);
+  await joinSfu(conv, hub, local, video);
+}
+
+function callHub(conv: Conv): HubConn | undefined {
+  const own = new Set(ownTickets().map((t) => hex(t.hub)));
+  return convHubs(conv).sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)))[0];
+}
+
+/// The hub answers plain STUN from its participants (D2), so devices learn their public
+/// address without any third party.
+function hubIceServers(hub: HubConn): RTCIceServer[] {
+  return [{ urls: hub.ticket.rec.addrs.map((ip) => `stun:${ip.includes(':') ? `[${ip}]` : ip}:${hub.ticket.rec.port}`) }];
+}
+
+function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, ice: RTCIceServer[] = []): RTCPeerConnection {
+  const pc = new RTCPeerConnection({ iceServers: ice });
   for (const tr of local.getTracks()) pc.addTrack(tr, local);
-  app.call = { conv: convId, hub: hub.key, pc, local, remote: new Map(), participants: [] };
+  app.call = { conv: conv.id, hub: hub.key, pc, local, remote: new Map(), participants: [], video };
   pc.ontrack = (e) => {
     const s = e.streams[0] ?? new MediaStream([e.track]);
     app.call?.remote.set(s.id, s);
@@ -1168,16 +1224,52 @@ export async function startCall(convId: string, video: boolean): Promise<void> {
     };
     changed();
   };
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await waitIce(pc);
-  hub.send({ t: F.CALL_JOIN, vals: [unhex(convId), new TextEncoder().encode(pc.localDescription!.sdp)] });
-  // Ring the other participants' devices (ephemeral, through the same hub).
-  for (const p of conv.members.filter((m) => m !== myPool())) {
-    for (const k of app.pools.get(p)?.st.keys ?? []) if (k.role === Role.Device) hub.send({ t: F.SIGNAL, vals: [k.key, new TextEncoder().encode(`call:${convId}`)] });
-  }
-  app.incomingCalls.delete(convId);
   changed();
+  return pc;
+}
+
+const peerDeviceKeys = (conv: Conv): Bytes[] =>
+  conv.members.filter((m) => m !== myPool()).flatMap((p) => (app.pools.get(p)?.st.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(app.pools.get(p)!.st, k.key)).map((k) => k.key));
+
+function signal(hub: HubConn, to: Bytes, kind: string, body: unknown): void {
+  hub.send({ t: F.SIGNAL, vals: [to, new TextEncoder().encode(`${kind}:${JSON.stringify(body)}`)] });
+}
+
+async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
+  const pc = newCallPc(conv, hub, local, video, hubIceServers(hub));
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitIce(pc);
+  for (const k of peerDeviceKeys(conv)) signal(hub, k, 'dcall', { conv: conv.id, sdp: pc.localDescription!.sdp, video });
+  // If no direct path comes up, both sides move to the hub's SFU.
+  setTimeout(() => {
+    const call = app.call;
+    if (call && call.pc === pc && pc.connectionState !== 'connected') {
+      const peer = call.direct?.peer;
+      if (peer) signal(hub, peer, 'dfallback', { conv: conv.id });
+      else for (const k of peerDeviceKeys(conv)) signal(hub, k, 'call', { conv: conv.id, video });
+      pc.close();
+      void joinSfu(conv, hub, local, video);
+    }
+  }, 12_000);
+}
+
+async function answerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, from: Bytes, offer: string): Promise<void> {
+  const pc = newCallPc(conv, hub, local, video, hubIceServers(hub));
+  app.call!.direct = { peer: from };
+  await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+  await pc.setLocalDescription(await pc.createAnswer());
+  await waitIce(pc);
+  signal(hub, from, 'danswer', { conv: conv.id, sdp: pc.localDescription!.sdp });
+  app.call!.participants = [hex(myPub()), hex(from)];
+  changed();
+}
+
+async function joinSfu(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
+  const pc = newCallPc(conv, hub, local, video);
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitIce(pc);
+  hub.send({ t: F.CALL_JOIN, vals: [unhex(conv.id), new TextEncoder().encode(pc.localDescription!.sdp)] });
+  if (conv.kind === 2) for (const k of peerDeviceKeys(conv)) signal(hub, k, 'call', { conv: conv.id, video });
 }
 
 function waitIce(pc: RTCPeerConnection): Promise<void> {
@@ -1195,36 +1287,55 @@ function waitIce(pc: RTCPeerConnection): Promise<void> {
 
 async function onCallSdp(c: HubConn, f: Frame): Promise<void> {
   const call = app.call;
-  if (!call || call.hub !== c.key || hex(f.vals[0] as Bytes) !== call.conv) return;
+  if (!call || call.direct || call.hub !== c.key || hex(f.vals[0] as Bytes) !== call.conv) return;
   const sdp = new TextDecoder().decode(f.vals[1] as Bytes);
-  if (sdp.includes('a=setup:actpass') && call.pc.signalingState === 'stable' && call.pc.remoteDescription) {
-    await call.pc.setRemoteDescription({ type: 'offer', sdp });
-    const ans = await call.pc.createAnswer();
-    await call.pc.setLocalDescription(ans);
-    c.send({ t: F.CALL_ANSWER, vals: [unhex(call.conv), new TextEncoder().encode(call.pc.localDescription!.sdp)] });
-  } else if (call.pc.signalingState === 'have-local-offer') {
+  if (call.pc.signalingState === 'have-local-offer') {
     await call.pc.setRemoteDescription({ type: 'answer', sdp });
   } else {
+    // A renegotiation offer from the hub (someone's tracks were added).
     await call.pc.setRemoteDescription({ type: 'offer', sdp });
-    const ans = await call.pc.createAnswer();
-    await call.pc.setLocalDescription(ans);
+    await call.pc.setLocalDescription(await call.pc.createAnswer());
     c.send({ t: F.CALL_ANSWER, vals: [unhex(call.conv), new TextEncoder().encode(call.pc.localDescription!.sdp)] });
   }
 }
 
 function onCallState(f: Frame): void {
-  if (!app.call || hex(f.vals[0] as Bytes) !== app.call.conv) return;
+  if (!app.call || app.call.direct || hex(f.vals[0] as Bytes) !== app.call.conv) return;
   app.call.participants = f.vals.slice(1).map((v) => hex(v as Bytes));
   changed();
 }
 
-function onSignal(_c: HubConn, _from: Bytes, fromPool: string, data: Bytes): void {
+function onSignal(c: HubConn, from: Bytes, fromPool: string, data: Bytes): void {
   const text = new TextDecoder().decode(data);
-  if (text.startsWith('call:')) {
-    const conv = text.slice(5);
-    if (app.convs.has(conv) && app.call?.conv !== conv) {
-      app.incomingCalls.set(conv, { from: fromPool, ts: Date.now() });
+  const i = text.indexOf(':');
+  const kind = text.slice(0, i);
+  let body: { conv: string; sdp?: string; video?: boolean };
+  try {
+    body = JSON.parse(text.slice(i + 1));
+  } catch {
+    return;
+  }
+  const conv = app.convs.get(body.conv);
+  if (!conv || !conv.members.includes(fromPool)) return;
+  if (kind === 'call' || kind === 'dcall') {
+    if (app.call?.conv === conv.id) return;
+    app.incomingCalls.set(conv.id, { from: fromPool, ts: Date.now(), fromKey: from, offer: kind === 'dcall' ? body.sdp : undefined, video: body.video });
+    changed();
+  } else if (kind === 'danswer') {
+    const call = app.call;
+    if (call && call.conv === conv.id && !call.direct && call.pc.signalingState === 'have-local-offer') {
+      call.direct = { peer: from };
+      call.participants = [hex(myPub()), hex(from)];
+      void call.pc.setRemoteDescription({ type: 'answer', sdp: body.sdp! });
       changed();
+    }
+  } else if (kind === 'dfallback') {
+    const call = app.call;
+    if (call && call.conv === conv.id && call.direct) {
+      const { local, video } = call;
+      call.pc.close();
+      const hub = app.hubs.get(call.hub) ?? c;
+      void joinSfu(conv, hub, local, video);
     }
   }
 }
@@ -1234,7 +1345,7 @@ export function endCall(): void {
   if (!call) return;
   for (const t of call.local.getTracks()) t.stop();
   call.pc.close();
-  app.hubs.get(call.hub)?.send({ t: F.CALL_LEAVE, vals: [unhex(call.conv)] });
+  if (!call.direct) app.hubs.get(call.hub)?.send({ t: F.CALL_LEAVE, vals: [unhex(call.conv)] });
   app.call = null;
   changed();
 }

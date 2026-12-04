@@ -614,6 +614,10 @@ impl Hub {
             None => return,
         };
         let r = match (f.t, &auth) {
+            (frame::PING, _) => {
+                self.send(&addr, &Frame::new(frame::PONG));
+                Ok(())
+            }
             (frame::HELLO, Auth::None) => self.on_hello(addr, &f),
             (frame::PAIR, Auth::Guest { .. }) => self.on_pair(addr, &f, &auth),
             // A suspended device can still contest its suspension (D13).
@@ -1300,16 +1304,17 @@ impl Hub {
         &mut self,
         _addr: SocketAddr,
         f: &Frame,
-        pool: &Hash,
-        role: Role,
+        _pool: &Hash,
+        _role: Role,
     ) -> Result<(), (u64, &'static str)> {
         let bytes = f
             .get_bytes(0)
             .map_err(|_| (frame::E_INVALID, "message"))?
             .to_vec();
-        // Hubs replicate every participant's messages (D8); devices send only their own.
-        let from = if role == Role::Hub { None } else { Some(pool) };
-        self.accept_msg(&bytes, from).map(|_| ())
+        // Any participant's device or hub may hand over any participant's message: signatures
+        // prove authorship, and the hub dedups by ID. This is how conversations replicate
+        // between participant hubs (D8).
+        self.accept_msg(&bytes, None).map(|_| ())
     }
 
     fn on_roster(

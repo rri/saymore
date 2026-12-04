@@ -57,12 +57,15 @@ struct Part {
     pending: Option<SdpPendingOffer>,
 }
 
+/// A UDP packet to send: (from local address, to, data).
+pub type Packet = (SocketAddr, SocketAddr, Vec<u8>);
+
 pub struct Calls {
     parts: Vec<Part>,
     next: u64,
     by_source: HashMap<SocketAddr, u64>,
     frames: Vec<(SocketAddr, Frame)>,
-    packets: Vec<(SocketAddr, SocketAddr, Vec<u8>)>,
+    packets: Vec<Packet>,
 }
 
 impl Calls {
@@ -264,12 +267,7 @@ impl Calls {
     }
 
     /// Drives every call connection. Returns frames for data sessions and packets to send.
-    pub fn poll(
-        &mut self,
-    ) -> (
-        Vec<(SocketAddr, Frame)>,
-        Vec<(SocketAddr, SocketAddr, Vec<u8>)>,
-    ) {
+    pub fn poll(&mut self) -> (Vec<(SocketAddr, Frame)>, Vec<Packet>) {
         let now = Instant::now();
         let mut media: Vec<(u64, Hash, MediaData)> = vec![];
         let mut opened: Vec<(Hash, Arc<TrackIn>)> = vec![];

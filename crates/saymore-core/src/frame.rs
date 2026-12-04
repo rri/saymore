@@ -49,6 +49,9 @@ pub const CALL_JOIN: u8 = 14;
 pub const CALL_LEAVE: u8 = 15;
 /// `[conv, sdp answer]`: the answer to a renegotiation offer from the hub.
 pub const CALL_ANSWER: u8 = 16;
+/// `[]`: keepalive; the hub answers `PONG`. A device that hears nothing reconnects (a hub
+/// that restarted has no session for it, though ICE still answers).
+pub const PING: u8 = 17;
 
 // Hub → client.
 /// `[hub attest, hub pool log, conv list, participant logs...]`
@@ -77,6 +80,8 @@ pub const ADMIN_STATE: u8 = 111;
 pub const CALL_SDP: u8 = 112;
 /// `[conv, participants...]`
 pub const CALL_STATE: u8 = 113;
+/// `[]`
+pub const PONG: u8 = 114;
 
 // Error codes.
 pub const E_DENIED: u64 = 1;

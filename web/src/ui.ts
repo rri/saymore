@@ -183,7 +183,7 @@ function main(): string {
   for (const [h, p] of app.proposals) banner += `<div class="banner">${esc(A.describeOp(p.op))}? <button data-action="approve" data-h="${h}">Approve</button> <button class="link" data-action="reject" data-h="${h}">Ignore</button></div>`;
   if (ui.updateReady) banner += `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). <button data-action="update">Update</button></div>`;
   for (const [conv, c] of app.incomingCalls)
-    banner += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. <button data-action="join-call" data-conv="${conv}" data-video="1">Join</button> <button class="link" data-action="dismiss-call" data-conv="${conv}">Dismiss</button></div>`;
+    banner += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. <button data-action="join-call" data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}">Join</button> <button class="link" data-action="dismiss-call" data-conv="${conv}">Dismiss</button></div>`;
   const convOpen = ui.conv && app.convs.has(ui.conv);
   return `<div class="shell ${convOpen ? 'has-conv' : ''}">${sidebar()}<main class="pane">${banner}${convOpen ? conversation(app.convs.get(ui.conv!)!) : empty()}</main>${app.call ? callView() : ''}</div>`;
 }
@@ -288,7 +288,7 @@ function callView(): string {
   const call = app.call!;
   const vids = [...call.remote.keys()].map((id) => `<video autoplay playsinline data-stream="${id}"></video>`).join('');
   return `<div class="call"><div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="muted">Waiting for others to join…</p>'}</div>
-    <div class="call-bar"><span>${call.participants.length} in call</span><button class="danger" data-action="hangup">Hang up</button></div></div>`;
+    <div class="call-bar"><span>${call.participants.length} in call${call.direct ? ' \u00b7 direct' : ' \u00b7 via hub'}</span><button class="danger" data-action="hangup">Hang up</button></div></div>`;
 }
 
 function attachMedia(): void {

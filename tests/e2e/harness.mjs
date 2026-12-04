@@ -52,16 +52,18 @@ export async function startHub(appUrl, name = 'hub') {
       }
     });
   });
+  let current = proc;
   return {
     dir,
     port,
     pair: () => execFileSync(HUB, ['pair'], { env }).toString().match(/(\S+#h=\S+)/)[1],
     status: () => execFileSync(HUB, ['status'], { env }).toString(),
-    stop: () => proc.kill('SIGTERM'),
+    stop: () => current.kill('SIGTERM'),
+    /// Stops the hub and starts it again from the same data: same key, port and tickets.
     restart: async () => {
-      proc.kill('SIGTERM');
-      await new Promise((r) => setTimeout(r, 300));
-      return startExisting(dir, env);
+      current.kill('SIGTERM');
+      await new Promise((r) => current.once('exit', r));
+      current = await startExisting(dir, env);
     },
     log: () => log,
   };
@@ -70,5 +72,5 @@ export async function startHub(appUrl, name = 'hub') {
 async function startExisting(dir, env) {
   const proc = spawn(HUB, ['run', '--bind', lanIp()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((r) => proc.stdout.once('data', r));
-  return { stop: () => proc.kill('SIGTERM') };
+  return proc;
 }
