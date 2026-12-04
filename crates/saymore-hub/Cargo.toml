@@ -1,0 +1,20 @@
+[package]
+name = "saymore-hub"
+version = "0.2.0"
+edition = "2024"
+license.workspace = true
+description = "saymore hub: an always-on Linux daemon that makes a pool reachable and carries its conversations"
+
+[[bin]]
+name = "saymore-hub"
+path = "src/main.rs"
+
+[dependencies]
+saymore-core = { path = "../saymore-core", features = ["sign"] }
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+getrandom = "0.4"
+qrcode = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+ed25519-dalek = { version = "3", default-features = false }

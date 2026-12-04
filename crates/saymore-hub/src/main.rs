@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! `saymore-hub`: the always-on Linux daemon that makes an identity pool reachable and carries its
+//! conversations (docs/PLAN.md §6). Run as a systemd service; manage with the subcommands below.
+
+mod calls;
+mod hub;
+mod identity;
+mod portmap;
+mod store;
+mod stun;
+mod update;
+
+use std::net::IpAddr;
+use std::process::ExitCode;
+
+use saymore_core::crypto::sign;
+use saymore_core::link::{Invite, InviteKind, TAG_INVITE, Ticket};
+
+use crate::hub::{Hub, now_ms};
+use crate::identity::{data_dir, random};
+use crate::store::Store;
+
+const USAGE: &str = "saymore-hub — the saymore hub daemon
+
+Usage:
+  saymore-hub init [--port PORT] [--new]   Create this hub's key, certificate and sticky UDP port.
+                                        --new replaces an existing hub with a new one.
+  saymore-hub run [--bind IP]...           Run the hub (the systemd service does this).
+  saymore-hub pair                         Print a one-time link (and QR code) that adds this hub
+                                        to your identity pool. Valid for one hour.
+  saymore-hub status                       Show the hub's address, port, owner pool and storage.
+  saymore-hub set KEY VALUE                Change a setting: addrs (comma-separated public
+                                        addresses), retention_days, max_attachment_mb,
+                                        upload_mbps, auto_update (on/off), portmap (on/off),
+                                        app_url.
+  saymore-hub update [--check]             Install the newest release verified against the signed
+                                        release manifest (the update timer runs this).
+  saymore-hub version
+
+Environment:
+  SAYMORE_HUB_DIR   data directory (default /var/lib/saymore-hub)
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let r = match args.first().map(String::as_str) {
+        Some("init") => init(&args[1..]),
+        Some("run") => run(&args[1..]),
+        Some("pair") => pair(),
+        Some("status") => status(),
+        Some("set") => set(&args[1..]),
+        Some("update") => update::run(args.iter().any(|a| a == "--check")),
+        Some("version" | "--version" | "-V") => {
+            println!("saymore-hub {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => {
+            print!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("saymore-hub: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn open() -> Result<(std::path::PathBuf, Store), String> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let store = Store::open(&dir)?;
+    Ok((dir, store))
+}
+
+fn init(args: &[String]) -> Result<(), String> {
+    let (dir, store) = open()?;
+    let port = match args.iter().position(|a| a == "--port") {
+        Some(i) => Some(
+            args.get(i + 1)
+                .and_then(|p| p.parse().ok())
+                .ok_or("--port needs a number")?,
+        ),
+        None => None,
+    };
+    let id = identity::init(&dir, &store, port, args.iter().any(|a| a == "--new"))?;
+    println!(
+        "Created hub {} on UDP port {}.",
+        store::hex(&id.key),
+        id.port
+    );
+    println!(
+        "Next: start the service (systemctl enable --now saymore-hub), then run `saymore-hub pair`."
+    );
+    Ok(())
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let (dir, store) = open()?;
+    let id = identity::load(&dir, &store)?;
+    let mut bind: Vec<IpAddr> = vec![];
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--bind" {
+            bind.push(
+                args.get(i + 1)
+                    .and_then(|a| a.parse().ok())
+                    .ok_or("--bind needs an IP address")?,
+            );
+            i += 2;
+        } else {
+            return Err(format!("unknown option {}", args[i]));
+        }
+    }
+    let mut hub = Hub::new(id, store, &bind)?;
+    for a in hub.local_addrs() {
+        println!("saymore-hub {} listening on {a}", env!("CARGO_PKG_VERSION"));
+    }
+    hub.run()
+}
+
+pub fn ticket(store: &Store, id: &identity::Identity) -> Ticket {
+    let addrs = store
+        .setting("addrs_current")
+        .map(|s| {
+            s.split(',')
+                .filter_map(|a| a.parse::<IpAddr>().ok())
+                .map(|ip| match ip {
+                    IpAddr::V4(a) => saymore_core::link::Addr::V4(a.octets()),
+                    IpAddr::V6(a) => saymore_core::link::Addr::V6(a.octets()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ticket {
+        hub: id.key,
+        rec: saymore_core::link::HubRecord {
+            addrs,
+            port: id.port,
+            ufrag: id.ufrag.clone(),
+            pwd: id.pwd.clone(),
+            fp: id.fp,
+        },
+    }
+}
+
+fn pair() -> Result<(), String> {
+    let (dir, store) = open()?;
+    let id = identity::load(&dir, &store)?;
+    let t = ticket(&store, &id);
+    if t.rec.addrs.is_empty() {
+        return Err("the hub hasn't published its addresses yet; is the service running?".into());
+    }
+    let secret: [u8; 16] = random();
+    let mut inv = Invite {
+        kind: InviteKind::HubPairing,
+        pool: [0; 32],
+        head: [0; 32],
+        secret,
+        expiry: now_ms() + 3_600_000,
+        tickets: vec![t],
+        bound: [0; 32],
+        needs_reply: false,
+        signer: id.key,
+        sig: [0; 64],
+    };
+    inv.sig = sign(&id.seed, TAG_INVITE, &inv.body());
+    store.add_invite(&inv.redeem_token(), 3, inv.expiry, &[0; 32], &[])?;
+    let base = store
+        .setting("app_url")
+        .unwrap_or_else(|| "https://saymore.fyi/".into());
+    let link = format!("{base}#h={}", base64url(&inv.encode()));
+    println!("Open this link in saymore on one of your devices to add this hub to your identity.");
+    println!("It works once, within the next hour.\n\n{link}\n");
+    if let Ok(code) =
+        qrcode::QrCode::with_error_correction_level(link.as_bytes(), qrcode::EcLevel::L)
+    {
+        println!(
+            "{}",
+            code.render::<qrcode::render::unicode::Dense1x2>()
+                .quiet_zone(true)
+                .build()
+        );
+    }
+    Ok(())
+}
+
+fn status() -> Result<(), String> {
+    let (dir, store) = open()?;
+    let id = identity::load(&dir, &store)?;
+    println!("hub key        {}", store::hex(&id.key));
+    println!("UDP port       {}", id.port);
+    println!(
+        "addresses      {}",
+        store
+            .setting("addrs_current")
+            .unwrap_or_else(|| "(not yet known; is the service running?)".into())
+    );
+    println!(
+        "port mapping   {}",
+        store
+            .setting("portmap_method")
+            .unwrap_or_else(|| "none".into())
+    );
+    println!(
+        "owner pool     {}",
+        store
+            .setting("owner_pool")
+            .unwrap_or_else(|| "(not paired; run `saymore-hub pair`)".into())
+    );
+    let last = store
+        .setting("last_external")
+        .and_then(|v| v.parse::<u64>().ok());
+    println!(
+        "reachable      {}",
+        match last {
+            Some(t) => format!(
+                "confirmed {} minutes ago by a device on another network",
+                (now_ms().saturating_sub(t)) / 60_000
+            ),
+            None => "not yet confirmed by a device on another network".into(),
+        }
+    );
+    println!("storage        {} MB", store.usage_bytes() / 1_000_000);
+    println!("version        {}", env!("CARGO_PKG_VERSION"));
+    Ok(())
+}
+
+fn set(args: &[String]) -> Result<(), String> {
+    let [k, v] = args else {
+        return Err("usage: saymore-hub set KEY VALUE".into());
+    };
+    const KEYS: &[&str] = &[
+        "addrs",
+        "retention_days",
+        "max_attachment_mb",
+        "upload_mbps",
+        "auto_update",
+        "portmap",
+        "app_url",
+        "max_sessions",
+    ];
+    if !KEYS.contains(&k.as_str()) {
+        return Err(format!("unknown setting {k} (one of: {})", KEYS.join(", ")));
+    }
+    let (_, store) = open()?;
+    store.set_setting(k, v)?;
+    println!("{k} = {v} (restart the service for it to take effect)");
+    Ok(())
+}
+
+pub fn base64url(b: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(b.len() * 4 / 3 + 3);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..=c.len() {
+            out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64url_encodes() {
+        assert_eq!(super::base64url(b"hello?"), "aGVsbG8_");
+        assert_eq!(super::base64url(b"ab"), "YWI");
+    }
+}

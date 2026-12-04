@@ -3,7 +3,7 @@ resolver = "2"
 members = [
   "crates/saymore-core",
   "crates/saymore-wasm",
-  "crates/saymore-daemon",
+  "crates/saymore-hub",
 ]
 
 [workspace.package]

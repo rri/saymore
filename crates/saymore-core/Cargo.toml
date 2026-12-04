@@ -1,8 +1,21 @@
 [package]
 name = "saymore-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license.workspace = true
+description = "saymore protocol core: wire format, identity pools, messages, links, attestation, hub frames"
 
 [lib]
 path = "src/lib.rs"
+
+[features]
+default = []
+# Signing (hub and tests). Devices sign with WebCrypto, so the WASM build leaves this off.
+sign = []
+
+[dependencies]
+blake3 = { version = "1.8", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+
+[dev-dependencies]
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
