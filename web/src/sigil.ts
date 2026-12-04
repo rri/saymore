@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 export function shortId(hexId: string): string {
   if (hexId.length <= 10) return hexId;
   return `${hexId.slice(0, 4)}…${hexId.slice(-4)}`;

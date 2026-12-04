@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // BLAKE3 (official IV, MSG_PERM, chunk/parent compression) + FIPS 180-4 SHA-512 (for RFC 8032 Ed25519)
 
 const BLAKE3_IV: [u32; 8] = [

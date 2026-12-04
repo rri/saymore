@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { MediaAttachment } from './types.ts';
 import { wasmBlake3Hex } from './wasm.ts';
 import { loadMediaBlob, saveMediaBlob } from './storage.ts';

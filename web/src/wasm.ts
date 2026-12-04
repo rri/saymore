@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // TypeScript bindings to embedded saymore-wasm (Ed25519, X25519, ChaCha20-Poly1305, BLAKE3, Quorum/Grace)
 
 declare const __SAYMORE_WASM_B64__: string;

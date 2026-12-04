@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // RFC 7748 X25519 & RFC 8032 Ed25519 over GF(2^255 - 19) (TweetNaCl / 16-limb radix-2^16 representation)
 
 use crate::hash::Sha512;

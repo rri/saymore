@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // RFC 5389 STUN Binding Request / Response Codec (#![no_std])
 
 pub const STUN_MAGIC_COOKIE: u32 = 0x2112A442;

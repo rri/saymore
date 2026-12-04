@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // RFC 8439 ChaCha20-Poly1305 Authenticated Encryption with Associated Data (AEAD)
 
 #[inline]

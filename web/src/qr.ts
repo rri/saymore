@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Compact, zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, EC Level L, Versions 1..10)
 
 interface VersionSpec {

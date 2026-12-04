@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Identity Pool Quorum, 1-Hour Grace Forgetting, Most-Active-Key Fork Resolution, & Domain Separation
 
 use core::cmp::Ordering;

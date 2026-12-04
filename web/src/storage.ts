@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { PersistedSnapshot } from './types.ts';
 
 const PROFILE_SUFFIX = (() => {

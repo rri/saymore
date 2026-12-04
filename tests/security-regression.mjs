@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Automated security & protocol regression suite verifying fixes for VULN-01 through BUG-08.
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';

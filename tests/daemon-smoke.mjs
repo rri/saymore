@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Standalone baked-in daemon smoke test: zero external files, direct peer-link app serving,
 // guest mailbox auth, Host/Origin CSRF guard, and RFC 5389 STUN.
 import { spawn } from 'node:child_process';
