@@ -2,10 +2,9 @@
 // The service worker installs only a release whose files match the signed manifest (D19), and
 // then serves the app offline.
 import { test, expect, chromium } from '@playwright/test';
-import { cpSync, mkdtempSync, appendFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { serveDist } from './harness.mjs';
+import { serveDist, tempDir } from './harness.mjs';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 
@@ -24,7 +23,7 @@ test('a signed release installs and works offline; a tampered one does not insta
     await ctx.close();
 
     // The same release with one byte of app.js changed: the manifest no longer matches.
-    const bad = mkdtempSync(join(tmpdir(), 'saymore-tampered-'));
+    const bad = tempDir('tampered');
     cpSync(join(ROOT, 'dist'), bad, { recursive: true });
     appendFileSync(join(bad, 'app.js'), '\n');
     const site2 = await serveDist(bad);

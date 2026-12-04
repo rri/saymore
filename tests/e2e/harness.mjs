@@ -2,7 +2,7 @@
 // Test harness: serves dist/ on localhost (a secure context) and runs real hubs.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 
@@ -32,8 +32,17 @@ export function lanIp() {
   throw new Error('no LAN address');
 }
 
+/// A temporary directory that is removed when the test process exits.
+const temps = [];
+process.once('exit', () => temps.forEach((d) => rmSync(d, { recursive: true, force: true })));
+export function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), `saymore-${prefix}-`));
+  temps.push(dir);
+  return dir;
+}
+
 export async function startHub(appUrl, name = 'hub') {
-  const dir = mkdtempSync(join(tmpdir(), `saymore-${name}-`));
+  const dir = tempDir(name);
   const env = { ...process.env, SAYMORE_HUB_DIR: dir };
   const port = 30000 + Math.floor(Math.random() * 20000);
   execFileSync(HUB, ['init', '--port', String(port)], { env });

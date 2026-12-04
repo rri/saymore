@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The web app's wire encoder must reproduce the Rust core's encodings byte for byte
 // (tests/vectors.json is written by the core's tests).
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as esbuild from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'saymore-unit-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
 await esbuild.build({ entryPoints: ['web/src/wire.ts', 'web/src/core.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
 const W = await import(join(dir, 'wire.js'));
 const C = await import(join(dir, 'core.js'));
