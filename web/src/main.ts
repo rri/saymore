@@ -1,35 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { initWasm, initWasmSync } from './wasm.ts';
-import {
-  initDefaultMemoryStateSync,
-  initializeAppState,
-  processUrlHashActionOnBoot,
-  subscribe,
-  tickClock,
-} from './state.ts';
-import { startMeshNetworking } from './webrtc.ts';
-import { bindGlobalEvents, renderApp, updateLiveTimersInPlace } from './ui.ts';
+import { app, changed, load, parseLink } from './app.ts';
+import { initCore } from './core.ts';
+import { render, setUpdate, start } from './ui.ts';
 
 async function boot(): Promise<void> {
-  try {
-    initWasmSync();
-    initDefaultMemoryStateSync();
-  } catch {
-    await initWasm();
+  // A link's fragment never reaches the server. Take it, then clear it from the address bar.
+  const link = parseLink(location.hash);
+  if (link) {
+    app.pendingLink = link;
+    history.replaceState(null, '', location.pathname + location.search);
   }
-  subscribe(renderApp);
-  bindGlobalEvents();
-  renderApp();
+  await initCore();
+  await start();
+  await load();
+  render();
+  registerServiceWorker();
+  document.addEventListener('visibilitychange', () => changed());
+}
 
-  await initializeAppState();
-  renderApp();
-  await startMeshNetworking();
-  await processUrlHashActionOnBoot();
-
-  setInterval(() => {
-    tickClock();
-    updateLiveTimersInPlace();
-  }, 1000);
+/// The service worker checks each update against the signed release manifest and installs it
+/// only when the user agrees (D19).
+function registerServiceWorker(): void {
+  if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const offer = (w: ServiceWorker): void => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (e) => setUpdate(() => w.postMessage('activate'), String(e.data ?? 'verified'));
+      w.postMessage('describe', [ch.port2]);
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => {
+        if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w);
+      });
+    });
+    setInterval(() => void reg.update().catch(() => undefined), 6 * 3600 * 1000);
+  });
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!reloaded) {
+      reloaded = true;
+      location.reload();
+    }
+  });
 }
 
 void boot();

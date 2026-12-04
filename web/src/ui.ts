@@ -1,1585 +1,755 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { Message, Thread } from './types.ts';
-import {
-  addContactFromLink,
-  approvePendingProposal,
-  connectDeviceWithPoolUri,
-  createNewChannel,
-  createSingleUseInvite,
-  dismissToast,
-  generateMyContactLink,
-  generatePoolLinkUri,
-  generateRandomDistributionLink,
-  getMostActiveKey,
-  initiateKeyTransition,
-  notify,
-  pushToast,
-  redeemChannelInviteLink,
-  revokeChannelInvite,
-  selectThread,
-  sendChatMessage,
-  setLocalPetname,
-  setSurface,
-  setTheme,
-  showDirectory,
-  state,
-} from './state.ts';
-import {
-  acceptIncomingMeshCall,
-  declineIncomingMeshCall,
-  endMeshCall,
-  startOrJoinMeshCall,
-  toggleCallAudioTrack,
-  toggleCallVideoTrack,
-} from './webrtc.ts';
-import {
-  formatBytes,
-  formatClock,
-  formatCountdown,
-  renderSigilSvg,
-  resolvePoolDisplay,
-  shortId,
-} from './sigil.ts';
+// The interface: plain DOM rendering of `app`, with event delegation on data-action.
+
+import * as A from './app.ts';
+import { app } from './app.ts';
+import { passkeyAvailable, newRecoveryCode } from './keys.ts';
 import { renderQrCodeSvg } from './qr.ts';
-import { wasmQuorumRequired } from './wasm.ts';
-import { attachmentFromFile, startInlineCapture, stopInlineCapture } from './media.ts';
+import { renderSigilSvg } from './sigil.ts';
+import { type Invite, decodeMessage, hex, unhex } from './wire.ts';
 
-let composerDraft = '';
-let newDialogTab: 'contact' | 'create-chan' | 'join-chan' = 'contact';
-let activeRecStream: MediaStream | null = null;
-let lastRenderedModal = 'none';
-let lastRenderedThreadId = '';
-let lastRenderedMsgCount = 0;
+type Modal =
+  | { t: 'invite'; link?: string; note?: string }
+  | { t: 'paste' }
+  | { t: 'accept'; inv: Invite }
+  | { t: 'reply'; link: string; name: string }
+  | { t: 'pair'; inv: Invite }
+  | { t: 'channel' }
+  | { t: 'info'; conv: string }
+  | { t: 'devices' }
+  | { t: 'link-device'; link?: string }
+  | { t: 'recovery'; code: string; next?: 'link-device' }
+  | { t: 'resolve' }
+  | { t: 'hubs' }
+  | { t: 'add-hub' }
+  | { t: 'settings' };
 
-function clearComposerDom(): void {
-  composerDraft = '';
-  const el = document.getElementById('composer-input') as HTMLTextAreaElement | null;
-  if (el) el.value = '';
-}
+const ui = {
+  conv: null as string | null,
+  modal: null as Modal | null,
+  busy: false,
+  passkey: false,
+  onboarding: 'welcome' as 'welcome' | 'create' | 'join',
+  updateReady: null as null | (() => void),
+  updateInfo: '',
+  showList: true,
+};
 
-function esc(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function isSafeMediaUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-  return (
-    url.startsWith('blob:') ||
-    url.startsWith('data:image/') ||
-    url.startsWith('data:audio/') ||
-    url.startsWith('data:video/')
-  );
-}
-
-async function tryCopyClipboard(text: string): Promise<boolean> {
+const root = (): HTMLElement => document.getElementById('app')!;
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const time = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const day = (ts: number): string => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+const sigil = (pool: string, px = 36): string => renderSigilSvg(pool, px);
+const qr = (text: string): string => {
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
+    return renderQrCodeSvg(text, 220);
+  } catch {
+    return '<p class="muted small">Too long for a QR code; copy the link instead.</p>';
+  }
+};
+
+export const isIos = (): boolean => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+export const isStandalone = (): boolean =>
+  matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
+
+export function setUpdate(apply: () => void, info: string): void {
+  ui.updateReady = apply;
+  ui.updateInfo = info;
+  render();
+}
+
+// ---- rendering ----------------------------------------------------------------------------
+
+export function render(): void {
+  const r = root();
+  const focused = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const keep = focused?.id ? { id: focused.id, value: focused.value, start: focused.selectionStart, end: focused.selectionEnd } : null;
+  // Typed-in values survive re-rendering (read-only fields are regenerated).
+  const typed = new Map<string, string | boolean>();
+  for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
+    if (el.readOnly) continue;
+    if (el.type === 'checkbox') typed.set(`${el.name}=${el.value}`, el.checked);
+    else typed.set(el.id, el.value);
+  }
+  r.innerHTML = view() + modal() + notices();
+  for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
+    if (el.readOnly) continue;
+    const v = el.type === 'checkbox' ? typed.get(`${el.name}=${el.value}`) : typed.get(el.id);
+    if (typeof v === 'boolean') el.checked = v;
+    else if (typeof v === 'string' && el.type !== 'file') el.value = v;
+  }
+  if (keep) {
+    const el = document.getElementById(keep.id) as HTMLInputElement | null;
+    if (el) {
+      el.focus();
+      try {
+        el.setSelectionRange(keep.start, keep.end);
+      } catch {
+        /* not a text input */
+      }
     }
-  } catch {
-    // Fall through to execCommand fallback
   }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
+  const list = document.getElementById('messages');
+  if (list) list.scrollTop = list.scrollHeight;
+  attachMedia();
+  const unread = [...app.convs.values()].reduce((n, c) => n + c.unread, 0);
+  document.title = unread ? `(${unread}) saymore` : 'saymore';
 }
 
-async function copyText(text: string, label: string): Promise<void> {
-  const ok = await tryCopyClipboard(text);
-  if (ok) {
-    pushToast('ok', `${label} Copied`, 'Ready to paste into an email or message.');
-  } else {
-    pushToast('info', label, 'Open Link Details below to select and copy manually.');
+function view(): string {
+  if (!app.ready) return '<main class="center"><p class="muted">Opening…</p></main>';
+  if (app.storageError) return center('Storage unavailable', `<p>${esc(app.storageError)}</p><p>saymore keeps your identity in this browser’s storage. Close other saymore tabs, check that this isn’t a private window, and reload.</p>`);
+  const wiped = localStorage.getItem('saymore-wiped');
+  if (wiped && !app.identity) {
+    return center('This device was reset', `<p>${esc(wiped)}</p><button data-action="dismiss-wiped" class="primary">OK</button>`);
   }
+  if (isIos() && !isStandalone()) return iosGate();
+  if (!app.identity) return onboarding();
+  if (A.isLocked()) return lockScreen();
+  return main();
 }
 
-export function updateLiveTimersInPlace(): void {
-  const nodes = document.querySelectorAll<HTMLElement>('[data-countdown-until]');
-  for (const el of nodes) {
-    const until = Number(el.dataset.countdownUntil || '0');
-    el.textContent = formatCountdown(until - state.nowMs);
-  }
-  const recEl = document.getElementById('rec-timer');
-  if (recEl && state.recordingMode !== 'none') {
-    const m = String(Math.floor(state.recordingSeconds / 60)).padStart(2, '0');
-    const s = String(state.recordingSeconds % 60).padStart(2, '0');
-    recEl.textContent = `${m}:${s}`;
-  }
-}
+const center = (title: string, body: string): string => `<main class="center"><section class="card narrow"><h1>${title}</h1>${body}</section></main>`;
 
-function renderIncomingBanner(): string {
-  if (!state.incomingCall) return '';
-  const callerLbl = resolvePoolDisplay(
-    state.incomingCall.callerPoolId,
-    state.localPetnames,
-    state.selfPoolId
+function iosGate(): string {
+  const link = location.href.includes('#') ? location.href : '';
+  return center(
+    'Add saymore to your Home Screen',
+    `<p>On iPhone and iPad, saymore keeps your identity only when it runs from your Home Screen. Safari erases websites’ data after a week without use.</p>
+     <ol><li>Tap <b>Share</b> <span aria-hidden="true">↑</span> in Safari’s toolbar.</li><li>Choose <b>Add to Home Screen</b>.</li><li>Open saymore from your Home Screen.</li></ol>
+     ${link ? `<p>You opened a link. Copy it now, then paste it into saymore once it’s open:</p><button data-action="copy" data-text="${esc(link)}">Copy the link</button>` : ''}`,
   );
-  return `
-    <div class="incoming-banner">
-      <div style="display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600">
-        ${renderSigilSvg(state.incomingCall.callerPoolId, 34)}
-        <span>${esc(callerLbl.primary)} is ${state.incomingCall.withVideo ? 'video' : 'voice'} calling…</span>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <button class="btn btn-ok" data-action="incoming-answer">Answer Call</button>
-        <button class="btn btn-danger" data-action="incoming-decline">Decline</button>
-      </div>
-    </div>
-  `;
 }
 
-function renderBootstrapInsideWidget(): string {
-  const sampleLink = generateRandomDistributionLink();
-  const stunCount = state.peers.filter((p) => Boolean(p.stunEndpoint)).length + 1;
-  const ua = navigator.userAgent.toLowerCase();
-  const osLabel = ua.includes('mac') ? 'Mac' : ua.includes('win') ? 'Windows' : 'Linux';
-
-  return `
-    <div class="boot-inner">
-      <div style="text-align:center;margin-bottom:16px">
-        <div style="font-size:24px;font-weight:800;color:var(--accent)">saymore</div>
-        <div style="font-size:18px;font-weight:700;margin-top:6px">
-          You have been invited to connect
-        </div>
-        <p class="muted" style="margin:8px 0 0;font-size:15.5px">
-          Private messages, voice, and video directly with friends and family — no sign-up or central servers.
-        </p>
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
-        <a class="btn btn-primary" style="min-height:46px;font-size:16px;text-decoration:none" href="/download/saymore-daemon">
-          Download saymore for ${osLabel}
-        </a>
-        <button class="btn" style="min-height:44px;font-size:15.5px" data-action="boot-open-local">
-          Open saymore Widget Here
-        </button>
-      </div>
-
-      <details class="adv-box">
-        <summary>Technical &amp; Security Details</summary>
-        <div class="adv-body">
-          <div>Peer source: <span class="mono">${esc(state.daemonPeerEndpoint)}</span></div>
-          <div>Known peers: ${state.peers.length + 1} (${stunCount} peer STUN active)</div>
-          <div>Bundle BLAKE3: <span class="mono">${esc((state.bundleHashHex || 'verified').slice(0, 16))}</span></div>
-          <div class="mono" style="margin-top:8px;word-break:break-all;font-size:12px">
-            $ ./saymore-daemon --bootstrap "${esc(sampleLink)}"
-          </div>
-        </div>
-      </details>
-    </div>
-  `;
-}
-
-function getLastPreview(threadId: string): { text: string; time: string } {
-  const list = state.messagesByThread[threadId] || [];
-  if (list.length === 0) return { text: 'Tap to send a message', time: '' };
-  const last = list[list.length - 1];
-  if (last.attachment) {
-    const kindWord =
-      last.attachment.kind === 'image'
-        ? 'Photo'
-        : last.attachment.kind === 'audio'
-          ? 'Voice message'
-          : 'Video';
-    return {
-      text: last.text ? `${kindWord}: ${last.text}` : `Shared a ${kindWord.toLowerCase()}`,
-      time: formatClock(last.timestampMs),
-    };
+function onboarding(): string {
+  const pending = app.pendingLink;
+  let joining = ui.onboarding === 'join';
+  if (pending?.kind === 'i') {
+    try {
+      if (A.inspectInvite(pending.data).kind === A.InviteKind.Device) joining = true;
+    } catch {
+      /* shown later */
+    }
   }
-  return { text: last.text, time: formatClock(last.timestampMs) };
-}
-
-function renderDirectoryView(): string {
-  const selfPool = state.pools[state.selfPoolId];
-  const deviceCount = selfPool ? selfPool.activeKeys.length : 1;
-  const selfLabel = resolvePoolDisplay(state.selfPoolId, state.localPetnames, state.selfPoolId);
-  const connectedCount = state.peers.filter((p) => p.connectedWebRtc).length;
-
-  const individuals = state.threads.filter((t) => t.kind === 'direct');
-  const channels = state.threads.filter((t) => t.kind === 'channel');
-
-  const ongoingCallThread = state.activeCall
-    ? state.threads.find((t) => t.id === state.activeCall?.threadId)
-    : null;
-
-  const returnCallBanner = ongoingCallThread
-    ? `
-      <div class="active-call-return" data-action="select-thread" data-thread-id="${esc(ongoingCallThread.id)}">
-        <span>In Call: ${
-          ongoingCallThread.kind === 'channel'
-            ? esc(ongoingCallThread.channelName || '')
-            : esc(
-                resolvePoolDisplay(
-                  ongoingCallThread.peerPoolId || '',
-                  state.localPetnames,
-                  state.selfPoolId
-                ).primary
-              )
-        }</span>
-        <span>Return to Call &rarr;</span>
-      </div>
-    `
+  if (ui.onboarding === 'welcome' && !joining) {
+    return center(
+      'Welcome to saymore',
+      `<p>Private conversations that travel directly between you and the people you talk to.</p>
+       ${pending ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}
+       <div class="stack"><button class="primary" data-action="onb" data-step="create">I’m new — set me up</button>
+       <button data-action="onb" data-step="join">I already use saymore on another device</button></div>`,
+    );
+  }
+  const passkey = ui.passkey
+    ? `<button class="primary" data-action="${joining ? 'join-passkey' : 'create-passkey'}" ${ui.busy ? 'disabled' : ''}>Lock with a passkey (Face ID, fingerprint, PIN)</button><p class="muted small or">or</p>`
     : '';
-
-  const renderDirectItem = (th: Thread): string => {
-    const pid = th.peerPoolId || '';
-    const lbl = resolvePoolDisplay(pid, state.localPetnames, state.selfPoolId);
-    const prev = getLastPreview(th.id);
-    const isLive = Boolean(state.activeCall && state.activeCall.threadId === th.id);
-
-    return `
-      <button class="dir-row" data-action="select-thread" data-thread-id="${esc(th.id)}">
-        <div class="dir-row-main">
-          ${renderSigilSvg(pid, 42)}
-          <div class="dir-row-text">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="dir-title">${esc(lbl.primary)}</span>
-              ${isLive ? '<span class="badge badge-live">In Call</span>' : ''}
-            </div>
-            <div class="dir-preview">${esc(prev.text)}</div>
-          </div>
-        </div>
-        <div class="dir-row-right">
-          <span class="dir-time">${prev.time}</span>
-          ${th.unreadCount > 0 ? `<span class="badge-unread">${th.unreadCount}</span>` : ''}
-        </div>
-      </button>
-    `;
-  };
-
-  const renderChannelItem = (th: Thread): string => {
-    const prev = getLastPreview(th.id);
-    const isLive = Boolean(state.activeCall && state.activeCall.threadId === th.id);
-    const initial = (th.channelName || 'C')[0].toUpperCase();
-
-    return `
-      <button class="dir-row" data-action="select-thread" data-thread-id="${esc(th.id)}">
-        <div class="dir-row-main">
-          <div class="group-avatar">${esc(initial)}</div>
-          <div class="dir-row-text">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="dir-title">${esc(th.channelName || th.id)}</span>
-              ${isLive ? '<span class="badge badge-live">In Call</span>' : ''}
-            </div>
-            <div class="dir-preview">${esc(prev.text)}</div>
-          </div>
-        </div>
-        <div class="dir-row-right">
-          <span class="dir-time">${prev.time}</span>
-          ${th.unreadCount > 0 ? `<span class="badge-unread">${th.unreadCount}</span>` : ''}
-        </div>
-      </button>
-    `;
-  };
-
-  const emptyHint = (msg: string) =>
-    `<div class="muted" style="padding:10px 16px 6px;font-size:15px">${msg}</div>`;
-
-  return `
-    <header class="dir-hdr">
-      <div class="dir-top-row">
-        <button class="self-id-btn" data-action="open-self-pool" title="Open My Account &amp; Devices">
-          ${renderSigilSvg(state.selfPoolId, 38)}
-          <div style="min-width:0">
-            <div style="font-size:17px;font-weight:700">${esc(selfLabel.primary)}</div>
-            <div class="muted" style="font-size:13.5px">
-              <span class="online-dot"></span>${connectedCount > 0 ? `${connectedCount} peer${connectedCount === 1 ? '' : 's'} online` : 'Ready'} · ${deviceCount} device${deviceCount === 1 ? '' : 's'}
-            </div>
-          </div>
-        </button>
-        <button class="btn btn-compact" data-action="open-self-pool">My Account</button>
-      </div>
-      <div class="dir-action-row">
-        <button class="btn btn-soft" data-action="share-app-link">Share App</button>
-        <button class="btn btn-primary" data-action="open-new-dialog">+ New Chat</button>
-      </div>
-    </header>
-    ${renderIncomingBanner()}
-    ${returnCallBanner}
-    <div class="dir-lists">
-      <div class="section-hdr">People</div>
-      ${
-        individuals.length > 0
-          ? individuals.map(renderDirectItem).join('')
-          : emptyHint('No conversations yet. Tap "+ New Chat" to add a friend or open "My Account" to share your contact link.')
-      }
-
-      <div class="section-hdr">Channels</div>
-      ${
-        channels.length > 0
-          ? channels.map(renderChannelItem).join('')
-          : emptyHint('No channels yet. Tap "+ New Chat" to start a private channel or paste an invite link.')
-      }
-    </div>
-  `;
+  const lockForm = `${passkey}<label>Choose a PIN (at least 6 digits)<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password"></label>
+    <label>Repeat it<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password"></label>
+    <button class="${ui.passkey ? '' : 'primary'}" data-action="${joining ? 'join-pin' : 'create-pin'}" ${ui.busy ? 'disabled' : ''}>Continue</button>`;
+  if (joining) {
+    const has = pending?.kind === 'i';
+    return center(
+      'Link this device',
+      `${has ? '<p>This device will join your identity once your other device approves it.</p>' : `<p>On a device that already has saymore, open <b>Settings → Devices → Link a device</b>, then paste its link here.</p><label>Device link<textarea id="devlink" rows="3"></textarea></label>`}
+       <p>Lock saymore on this device. Without the unlock, a lost device can’t be used.</p>${lockForm}
+       <button class="link" data-action="onb" data-step="welcome">Back</button>`,
+    );
+  }
+  return center(
+    'Lock saymore on this device',
+    `<p>Your identity’s key stays on this device, locked. Without the unlock, a lost or stolen device can’t be used.</p>${lockForm}
+     <button class="link" data-action="onb" data-step="welcome">Back</button>`,
+  );
 }
 
-function renderCallStrip(activeThread: Thread): string {
-  const call = state.activeCall;
-  if (!call || call.threadId !== activeThread.id) return '';
+function lockScreen(): string {
+  const s = app.identity!.stored;
+  return center(
+    'saymore is locked',
+    s.lock === 'passkey'
+      ? `<button class="primary" data-action="unlock-passkey">Unlock</button>`
+      : `<label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="current-password" autofocus></label><button class="primary" data-action="unlock-pin" ${ui.busy ? 'disabled' : ''}>Unlock</button>`,
+  );
+}
 
-  const tilesHtml = call.participants
-    .map((p, idx) => {
-      const lbl = resolvePoolDisplay(p.poolId, state.localPetnames, state.selfPoolId);
-      const hasVideo = Boolean(p.stream && p.stream.getVideoTracks().length > 0 && p.camOn);
-      return `
-        <div class="call-tile">
-          ${
-            hasVideo
-              ? `<video data-call-tile-idx="${idx}" autoplay ${p.isSelf ? 'muted' : ''} playsinline></video>`
-              : renderSigilSvg(p.poolId, 36)
-          }
-          ${
-            !p.isSelf && p.stream
-              ? `<audio data-call-audio-idx="${idx}" autoplay></audio>`
-              : ''
-          }
-          <div class="call-tile-footer">
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-              ${esc(p.isSelf ? 'You' : lbl.primary)}
-            </span>
-            <span>${p.micOn ? '' : 'Muted'}</span>
-          </div>
-        </div>
-      `;
+function main(): string {
+  const status = A.ownStatus();
+  let banner = '';
+  if (status === 'joining') banner = `<div class="banner">Waiting for your other device to approve this one… Keep saymore open on both.</div>`;
+  if (status === 'suspended')
+    banner = `<div class="banner danger">One of your devices suspended this device. If that wasn’t you, contest it within 7 days. <button data-action="contest">Contest</button></div>`;
+  const st = A.myState();
+  if (st?.suspensions.some((s) => s.contested)) banner += `<div class="banner danger">Your devices disagree about a suspension. Settle it with your recovery code. <button data-action="modal" data-m="resolve">Settle</button></div>`;
+  for (const [h, p] of app.proposals) banner += `<div class="banner">${esc(A.describeOp(p.op))}? <button data-action="approve" data-h="${h}">Approve</button> <button class="link" data-action="reject" data-h="${h}">Ignore</button></div>`;
+  if (ui.updateReady) banner += `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). <button data-action="update">Update</button></div>`;
+  for (const [conv, c] of app.incomingCalls)
+    banner += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. <button data-action="join-call" data-conv="${conv}" data-video="1">Join</button> <button class="link" data-action="dismiss-call" data-conv="${conv}">Dismiss</button></div>`;
+  const convOpen = ui.conv && app.convs.has(ui.conv);
+  return `<div class="shell ${convOpen ? 'has-conv' : ''}">${sidebar()}<main class="pane">${banner}${convOpen ? conversation(app.convs.get(ui.conv!)!) : empty()}</main>${app.call ? callView() : ''}</div>`;
+}
+
+function sidebar(): string {
+  const convs = [...app.convs.values()].filter((c) => c.id !== A.selfConvId()).sort((a, b) => b.last - a.last);
+  const ownHubs = A.ownTickets();
+  const items = convs
+    .map((c) => {
+      const online = A.convOnline(c);
+      const left = c.left.includes(A.myPool());
+      const ico = c.kind === 1 ? sigil(c.peer!, 34) : `<span class="chan-ico">#</span>`;
+      return `<button class="conv-item ${ui.conv === c.id ? 'active' : ''}" data-action="open" data-conv="${c.id}">${ico}<span class="ci-text"><span class="ci-title">${esc(A.convTitle(c))}</span><span class="ci-sub">${left ? 'You left' : online ? 'Online' : 'Offline: no hub online'}</span></span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="dot ${online ? 'on' : ''}"></span></button>`;
     })
     .join('');
-
-  return `
-    <div class="call-strip ${call.collapsed ? 'collapsed' : ''} ${call.fullscreen ? 'fullscreen' : ''}">
-      ${call.collapsed ? '' : `<div class="call-grid">${tilesHtml}</div>`}
-      <div class="call-strip-controls">
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn btn-compact ${call.selfMicOn ? '' : 'btn-danger'}" data-action="call-toggle-mic">
-            ${call.selfMicOn ? 'Mute' : 'Unmute'}
-          </button>
-          <button class="btn btn-compact ${call.selfCamOn ? 'btn-soft' : ''}" data-action="call-toggle-cam">
-            ${call.selfCamOn ? 'Camera On' : 'Camera Off'}
-          </button>
-          <button class="btn btn-compact" data-action="call-toggle-collapse">
-            ${call.collapsed ? 'Show Video' : 'Hide Video'}
-          </button>
-          <button class="btn btn-compact" data-action="call-toggle-fullscreen">
-            ${call.fullscreen ? 'Smaller' : 'Larger'}
-          </button>
-        </div>
-        <button class="btn btn-compact btn-danger" data-action="call-leave">End Call</button>
-      </div>
-    </div>
-  `;
+  return `<aside class="side">
+    <header class="me">${sigil(A.myPool(), 32)}<span class="grow"><b>You</b><span class="muted small">${ownHubs.length ? `${ownHubs.length} hub${ownHubs.length > 1 ? 's' : ''}` : 'No hub yet'}</span></span>
+      <button class="icon" title="Settings" data-action="modal" data-m="settings" aria-label="Settings">⚙</button></header>
+    <div class="side-actions"><button class="primary" data-action="modal" data-m="invite">Invite someone</button>
+      <button data-action="modal" data-m="channel" ${app.contacts.size < 2 ? 'disabled title="A channel needs at least two contacts"' : ''}>New channel</button>
+      <button data-action="modal" data-m="paste">Paste a link</button></div>
+    <nav class="convs">${items || '<p class="muted small pad">No conversations yet.</p>'}</nav></aside>`;
 }
 
-function renderMessageRow(m: Message): string {
-  if (m.kind === 'system') {
-    return `
-      <div class="msg-sys">
-        <span>${esc(m.text)}</span>
-        <span style="flex-shrink:0">${formatClock(m.timestampMs)}</span>
-      </div>
-    `;
-  }
-
-  const lbl = resolvePoolDisplay(m.authorPoolId, state.localPetnames, state.selfPoolId);
-  const displayAuthor = m.authorPoolId === state.selfPoolId ? 'You' : lbl.primary;
-
-  let attHtml = '';
-  if (m.attachment && isSafeMediaUrl(m.attachment.url)) {
-    const a = m.attachment;
-    if (a.kind === 'image') {
-      attHtml = `
-        <div class="att-box">
-          <img class="att-img" src="${esc(a.url)}" alt="${esc(a.name)}" data-action="open-lightbox" data-url="${esc(a.url)}" data-caption="${esc(a.name)}" />
-          <div class="att-caption" style="margin-top:6px;margin-bottom:0">
-            <span>Tap photo to enlarge</span>
-            <span>${formatBytes(a.sizeBytes)}</span>
-          </div>
-        </div>
-      `;
-    } else if (a.kind === 'audio') {
-      attHtml = `
-        <div class="att-box">
-          <div class="att-caption">
-            <span>Voice message</span>
-            <span>${a.durationSec ? `${a.durationSec} sec` : formatBytes(a.sizeBytes)}</span>
-          </div>
-          <audio controls preload="metadata" src="${esc(a.url)}"></audio>
-        </div>
-      `;
-    } else if (a.kind === 'video') {
-      attHtml = `
-        <div class="att-box">
-          <video controls preload="metadata" src="${esc(a.url)}"></video>
-        </div>
-      `;
-    }
-  }
-
-  return `
-    <div class="msg-row">
-      <div style="padding-top:3px;cursor:pointer" data-action="inspect-pool" data-pool-id="${esc(m.authorPoolId)}">
-        ${renderSigilSvg(m.authorPoolId, 36)}
-      </div>
-      <div class="msg-body">
-        <div class="msg-meta">
-          <button class="msg-author" data-action="inspect-pool" data-pool-id="${esc(m.authorPoolId)}">
-            ${esc(displayAuthor)}
-          </button>
-          <span class="msg-time">${formatClock(m.timestampMs)}</span>
-        </div>
-        ${m.text ? `<div class="msg-text">${esc(m.text)}</div>` : ''}
-        ${attHtml}
-      </div>
-    </div>
-  `;
+function empty(): string {
+  const hubs = A.ownTickets().length;
+  return `<section class="empty"><h2>${app.convs.size > (app.convs.has(A.selfConvId()) ? 1 : 0) ? 'Pick a conversation' : 'Start by inviting someone'}</h2>
+    <p>Send an invite link through email or any messenger. When they open it, you become each other’s contacts.</p>
+    ${hubs ? '' : `<p class="note">You don’t have a hub yet. People can still reach you if <i>they</i> have one; with your own hub, anyone you invite can reach you, and your devices stay in sync. <button class="link" data-action="modal" data-m="add-hub">Set up a hub</button></p>`}
+    <p class="muted small">saymore can’t notify you while it’s closed. Messages wait on a hub and arrive when you open the app.</p></section>`;
 }
 
-function renderThreadView(): string {
-  const th = state.threads.find((t) => t.id === state.activeThreadId);
-  if (!th) return renderDirectoryView();
-
-  const msgs = state.messagesByThread[th.id] || [];
-  const inThisCall = Boolean(state.activeCall && state.activeCall.threadId === th.id);
-  const unreadTotal = state.threads
-    .filter((t) => t.id !== th.id)
-    .reduce((sum, t) => sum + t.unreadCount, 0);
-
-  let titleHtml = '';
-  let rightHtml = '';
-
-  if (th.kind === 'direct' && th.peerPoolId) {
-    const pid = th.peerPoolId;
-    const lbl = resolvePoolDisplay(pid, state.localPetnames, state.selfPoolId);
-    titleHtml = `
-      <button class="pane-title-btn" data-action="inspect-pool" data-pool-id="${esc(pid)}">
-        ${renderSigilSvg(pid, 32)}
-        <div style="min-width:0">
-          <div class="pane-title">${esc(lbl.primary)}</div>
-          ${lbl.hasLocalPetname ? '' : '<div class="pane-sub">Tap to set nickname</div>'}
-        </div>
-      </button>
-    `;
-    rightHtml = inThisCall
-      ? ''
-      : `
-        <button class="btn btn-compact" data-action="start-audio-call">Voice</button>
-        <button class="btn btn-compact btn-primary" data-action="start-video-call">Video</button>
-      `;
-  } else {
-    titleHtml = `
-      <div style="min-width:0;padding-left:2px">
-        <div class="pane-title">${esc(th.channelName || th.id)}</div>
-        <div class="muted" style="font-size:13px">${th.memberPoolIds.length} member${th.memberPoolIds.length === 1 ? '' : 's'}</div>
-      </div>
-    `;
-    rightHtml = `
-      <button class="btn btn-compact" data-action="open-channel-invites">Invite</button>
-      ${
-        inThisCall
-          ? ''
-          : `<button class="btn btn-compact btn-primary" data-action="start-video-call">Call</button>`
-      }
-    `;
-  }
-
-  const hideStreamForFullscreen = Boolean(
-    state.activeCall && state.activeCall.threadId === th.id && state.activeCall.fullscreen
-  );
-
-  const recBarHtml =
-    state.recordingMode !== 'none'
-      ? `
-        <div class="rec-bar">
-          <div style="display:flex;align-items:center;gap:10px">
-            <span class="badge badge-live">Recording</span>
-            <strong id="rec-timer" style="font-size:15px">00:${String(state.recordingSeconds).padStart(2, '0')}</strong>
-            ${
-              state.recordingMode === 'video'
-                ? '<video id="rec-live-video" class="rec-preview-video" autoplay muted playsinline></video>'
-                : ''
-            }
-          </div>
-          <div style="display:flex;gap:6px">
-            <button class="btn btn-compact" data-action="rec-cancel">Cancel</button>
-            <button class="btn btn-compact btn-primary" data-action="rec-finish">Send Clip</button>
-          </div>
-        </div>
-      `
-      : '';
-
-  return `
-    <header class="pane-hdr">
-      <div class="pane-hdr-left">
-        <button class="btn btn-compact" data-action="back-directory">
-          &larr; Back${unreadTotal > 0 ? ` (${unreadTotal})` : ''}
-        </button>
-        ${titleHtml}
-      </div>
-      <div class="pane-hdr-right">${rightHtml}</div>
-    </header>
-    ${renderIncomingBanner()}
-    ${renderCallStrip(th)}
-    ${
-      hideStreamForFullscreen
-        ? ''
-        : `<section id="msg-stream" class="stream">${
-            msgs.length > 0
-              ? msgs.map(renderMessageRow).join('')
-              : '<div class="muted" style="padding:20px 16px;text-align:center">Send a message, photo, voice note, or start a call above.</div>'
-          }</section>`
-    }
-    ${recBarHtml}
-    <footer class="composer-wrap">
-      <div class="composer-top">
-        <textarea id="composer-input" rows="1" placeholder="Write a message…">${esc(composerDraft)}</textarea>
-        <button class="btn btn-primary" style="min-height:42px;padding:0 16px" data-action="send-msg">Send</button>
-      </div>
-      <div class="composer-tools">
-        <button class="btn btn-compact" data-action="attach-file">Attach Photo/File</button>
-        <button class="btn btn-compact" data-action="rec-start-audio">Voice Note</button>
-        <button class="btn btn-compact" data-action="rec-start-video">Video Clip</button>
-      </div>
-    </footer>
-  `;
+function statusMark(m: A.Msg): string {
+  const map = { pending: ['○', 'Waiting for a hub'], hub: ['✓', 'On a hub'], delivered: ['✓✓', 'Delivered'], read: ['✓✓', 'Read'], received: ['', ''] };
+  const [s, t] = map[m.status];
+  return s ? `<span class="st st-${m.status}" title="${t}">${s}</span>` : '';
 }
 
-function renderInWidgetSheets(): string {
-  if (state.activeModal === 'none') return '';
-
-  if (state.activeModal === 'share-app' && state.sharedAppLink) {
-    const link = state.sharedAppLink;
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Share saymore">
-          <div class="modal-hdr">
-            <span class="modal-title">Share saymore</span>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <div class="qr-card">
-            <span class="badge ${state.lastQrCopiedOk ? 'badge-live' : ''}">
-              ${state.lastQrCopiedOk ? '&#10003; Link copied to clipboard' : 'Scan QR or tap Copy below'}
-            </span>
-            ${renderQrCodeSvg(link, 212)}
-            <div class="muted" style="text-align:center;font-size:14.5px">
-              Scan with a phone camera, or paste the copied link into an email or text message.
-            </div>
-          </div>
-
-          <div class="field-row" style="margin-top:12px">
-            <button class="btn btn-primary" style="flex:1;min-height:44px" data-action="copy-shared-app-link">
-              Copy Link Again
-            </button>
-            <button class="btn" style="min-height:44px" data-action="share-app-link">
-              New Peer Link
-            </button>
-          </div>
-
-          <details class="adv-box">
-            <summary>Link Details</summary>
-            <div class="adv-body mono" style="word-break:break-all;font-size:12px">
-              ${esc(link)}
-            </div>
-          </details>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'share-contact' && state.sharedContactLink) {
-    const link = state.sharedContactLink;
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="My Contact Link">
-          <div class="modal-hdr">
-            <div style="display:flex;align-items:center;gap:8px">
-              <button class="btn btn-compact" data-action="open-self-pool">&larr; Back</button>
-              <span class="modal-title">My Contact Link</span>
-            </div>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <div class="qr-card">
-            <span class="badge ${state.lastQrCopiedOk ? 'badge-live' : ''}">
-              ${state.lastQrCopiedOk ? '&#10003; Link copied to clipboard' : 'Scan QR or tap Copy below'}
-            </span>
-            ${renderQrCodeSvg(link, 212)}
-            <div class="muted" style="text-align:center;font-size:14.5px">
-              Share this with a friend by email, text, or camera scan so they can message you directly.
-            </div>
-          </div>
-
-          <button class="btn btn-primary" style="width:100%;min-height:44px;margin-top:12px" data-action="copy-contact-link">
-            Copy Contact Link Again
-          </button>
-
-          <details class="adv-box">
-            <summary>Technical Contact URI</summary>
-            <div class="adv-body mono" style="word-break:break-all;font-size:12px">
-              ${esc(link)}
-            </div>
-          </details>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'link-device' && state.poolLinkUri) {
-    const uri = state.poolLinkUri;
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Link Another Device">
-          <div class="modal-hdr">
-            <div style="display:flex;align-items:center;gap:8px">
-              <button class="btn btn-compact" data-action="open-self-pool">&larr; Back</button>
-              <span class="modal-title">Link Another Device</span>
-            </div>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <div class="qr-card">
-            <span class="badge ${state.lastQrCopiedOk ? 'badge-live' : ''}">
-              ${state.lastQrCopiedOk ? '&#10003; Link copied to clipboard' : 'Scan QR or tap Copy below'}
-            </span>
-            ${renderQrCodeSvg(uri, 212)}
-            <div class="muted" style="text-align:center;font-size:14.5px">
-              Scan from saymore on your other phone or computer, or paste the copied link there to unite both devices.
-            </div>
-          </div>
-
-          <div class="field-row" style="margin-top:12px">
-            <button class="btn btn-primary" style="flex:1;min-height:44px" data-action="copy-pool-link-uri">
-              Copy Link Again
-            </button>
-            <button class="btn" style="min-height:44px" data-action="open-link-device">
-              New Code
-            </button>
-          </div>
-
-          <div class="modal-sec">
-            <label class="field-label" for="pool-link-input">Have a link from your other device?</label>
-            <div class="field-row">
-              <input id="pool-link-input" class="input" placeholder="Paste device link here…" />
-              <button class="btn btn-soft" data-action="merge-pool-token">Connect</button>
-            </div>
-          </div>
-
-          <details class="adv-box">
-            <summary>Technical Link Details</summary>
-            <div class="adv-body mono" style="word-break:break-all;font-size:12px">
-              ${esc(uri)}
-            </div>
-          </details>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'lightbox' && isSafeMediaUrl(state.lightboxUrl)) {
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Photo Preview">
-          <div class="modal-hdr">
-            <span class="modal-title">${esc(state.lightboxCaption || 'Photo')}</span>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-          <img src="${esc(state.lightboxUrl)}" alt="Full size preview" style="width:100%;border-radius:10px" />
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'self-pool') {
-    const pool = state.pools[state.selfPoolId];
-    if (!pool) return '';
-    const reqQ = wasmQuorumRequired(pool.activeKeys.length);
-    const mostActive = getMostActiveKey(pool);
-    const selfPetname = state.localPetnames[state.selfPoolId] || '';
-
-    const propHtml = pool.pendingProposal
-      ? `
-        <div class="card-row" style="border-color:var(--accent);background:var(--accent-soft)">
-          <div>
-            <strong>Confirm device change</strong>
-            <div class="muted" style="font-size:14px">
-              ${Object.keys(pool.pendingProposal.signatures).length} of ${pool.pendingProposal.requiredQuorum} devices confirmed
-            </div>
-          </div>
-          <button class="btn btn-compact btn-primary" data-action="approve-proposal">Approve</button>
-        </div>
-      `
-      : '';
-
-    const deviceRows = pool.activeKeys
-      .map(
-        (k, idx) => `
-          <div class="card-row">
-            <div>
-              <div style="font-weight:600">${esc(k.label || `Device #${idx + 1}`)}</div>
-              <div class="muted" style="font-size:13.5px">
-                ${k.isCurrentInstance ? 'Active right now' : 'Synced with your account'}
-              </div>
-            </div>
-            ${
-              pool.activeKeys.length > 1 && !k.isCurrentInstance
-                ? `<button class="btn btn-compact btn-danger" data-action="pool-prune-key" data-key-id="${esc(k.keyId)}">Remove</button>`
-                : ''
-            }
-          </div>
-        `
-      )
-      .join('');
-
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="My Account and Devices">
-          <div class="modal-hdr">
-            <span class="modal-title">My Account &amp; Devices</span>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <button class="btn btn-primary" style="width:100%;min-height:44px" data-action="open-share-contact">
-            Share My Contact Link (QR &amp; Copy)
-          </button>
-
-          <div class="modal-sec">
-            <label class="field-label" for="self-petname-input">My Display Label (on my devices)</label>
-            <div class="field-row">
-              <input id="self-petname-input" class="input" placeholder="Me" value="${esc(selfPetname)}" />
-              <button class="btn" data-action="save-self-petname">Save</button>
-            </div>
-          </div>
-
-          ${propHtml}
-
-          <div class="modal-sec">
-            <div style="font-size:16px;font-weight:700">My Linked Devices (${pool.activeKeys.length})</div>
-            ${deviceRows}
-
-            <button class="btn btn-soft" style="width:100%;min-height:44px;margin-top:12px" data-action="open-link-device">
-              + Link Another Device (QR &amp; Copy Link)
-            </button>
-          </div>
-
-          <div class="modal-sec">
-            <div style="display:flex;align-items:center;justify-content:space-between">
-              <span style="font-weight:600">Appearance</span>
-              <button class="btn btn-compact" data-action="cycle-theme">
-                Theme: ${state.theme === 'system' ? 'Auto (System)' : state.theme === 'light' ? 'Light' : 'Dark'}
-              </button>
-            </div>
-          </div>
-
-          <details class="adv-box">
-            <summary>Advanced Security &amp; Key Details</summary>
-            <div class="adv-body">
-              <div>Identity Pool ID: <span class="mono">${esc(shortId(pool.poolId))}</span> (Epoch ${pool.epoch})</div>
-              <div>This Browser Key: <span class="mono">${esc(shortId(state.keyring.ed25519PubHex))}</span></div>
-              <div>Approval rule: ${reqQ} of ${pool.activeKeys.length} devices required (max 3)</div>
-              <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-                <button class="btn btn-compact" data-action="pool-rotate-key" data-key-id="${esc(state.keyring.ed25519PubHex)}">
-                  Rotate This Browser's Security Key
-                </button>
-                <a class="btn btn-compact" style="text-decoration:none" href="/download/saymore-daemon">
-                  Download Standalone Peer App
-                </a>
-              </div>
-              ${
-                pool.retiringKeys.length > 0
-                  ? `<div style="margin-top:10px">
-                      <strong>Phasing out (${pool.retiringKeys.length}):</strong>
-                      ${pool.retiringKeys
-                        .map(
-                          (rk) =>
-                            `<div>Old key <span class="mono">${esc(shortId(rk.keyId))}</span> forgotten in <span data-countdown-until="${rk.forgottenAtMs}">${formatCountdown(rk.forgottenAtMs - state.nowMs)}</span></div>`
-                        )
-                        .join('')}
-                    </div>`
-                  : ''
-              }
-              <div style="margin-top:8px">
-                Most-active tie-breaker key: <span class="mono">${esc(mostActive ? shortId(mostActive.keyId) : 'n/a')}</span> (${mostActive?.verifiedEvents || 0} events)
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'contact-pool' && state.inspectedPoolId) {
-    const pid = state.inspectedPoolId;
-    const pool = state.pools[pid];
-    const currentAlias = state.localPetnames[pid] || '';
-    const lbl = resolvePoolDisplay(pid, state.localPetnames, state.selfPoolId);
-
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Contact Details">
-          <div class="modal-hdr">
-            <div style="display:flex;align-items:center;gap:10px">
-              ${renderSigilSvg(pid, 34)}
-              <span class="modal-title">${esc(lbl.primary)}</span>
-            </div>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <label class="field-label" for="contact-petname-input">Nickname</label>
-          <div class="muted" style="font-size:14px">
-            Choose any name that helps you recognize this person. It is saved privately on your devices.
-          </div>
-          <div class="field-row">
-            <input id="contact-petname-input" class="input" placeholder="e.g. Alice, Mom, Dr. Patel…" value="${esc(currentAlias)}" />
-            <button class="btn btn-primary" data-action="save-contact-petname" data-pool-id="${esc(pid)}">Save</button>
-          </div>
-          ${
-            currentAlias
-              ? `<button class="btn btn-compact btn-danger" style="margin-top:8px" data-action="clear-contact-petname" data-pool-id="${esc(pid)}">Remove Nickname</button>`
-              : ''
-          }
-
-          ${
-            pool
-              ? `
-                <details class="adv-box">
-                  <summary>Security &amp; Device Details</summary>
-                  <div class="adv-body">
-                    <div>Identity Pool ID: <span class="mono" style="word-break:break-all">${esc(pid)}</span></div>
-                    <div style="margin-top:6px">Verified active keys: ${pool.activeKeys.length} · Manifest epoch: ${pool.epoch}</div>
-                    ${
-                      pool.forgottenKeyIds.length > 0
-                        ? `<div style="margin-top:4px">Forgotten old keys ignored: ${pool.forgottenKeyIds.length}</div>`
-                        : ''
-                    }
-                  </div>
-                </details>
-              `
-              : ''
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'new-dialog') {
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Start a Conversation">
-          <div class="modal-hdr">
-            <span class="modal-title">Start a Conversation</span>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-bottom:14px">
-            <button class="btn btn-compact ${newDialogTab === 'contact' ? 'btn-primary' : ''}" data-action="new-tab" data-tab="contact">
-              Add Person
-            </button>
-            <button class="btn btn-compact ${newDialogTab === 'create-chan' ? 'btn-primary' : ''}" data-action="new-tab" data-tab="create-chan">
-              New Channel
-            </button>
-            <button class="btn btn-compact ${newDialogTab === 'join-chan' ? 'btn-primary' : ''}" data-action="new-tab" data-tab="join-chan">
-              Use Invite
-            </button>
-          </div>
-
-          ${
-            newDialogTab === 'contact'
-              ? `
-                <div class="field-col">
-                  <label class="field-label" for="oob-petname-input">Friend's Nickname (optional)</label>
-                  <input id="oob-petname-input" class="input" placeholder="e.g. Sarah" />
-                  <label class="field-label" for="oob-uri-input" style="margin-top:6px">Their Contact Link</label>
-                  <input id="oob-uri-input" class="input" placeholder="Paste contact link here…" />
-                  <button class="btn btn-primary" style="min-height:44px;margin-top:6px" data-action="submit-add-contact">
-                    Add &amp; Open Chat
-                  </button>
-                </div>
-              `
-              : newDialogTab === 'create-chan'
-                ? `
-                  <div class="field-col">
-                    <label class="field-label" for="new-chan-name">Channel Name</label>
-                    <input id="new-chan-name" class="input" placeholder="e.g. Family &amp; Friends, Book Club" />
-                    <button class="btn btn-primary" style="min-height:44px;margin-top:4px" data-action="submit-create-chan">
-                      Create Private Channel
-                    </button>
-                  </div>
-                `
-                : `
-                  <div class="field-col">
-                    <label class="field-label" for="join-invite-link">Paste One-Time Invite Link</label>
-                    <input id="join-invite-link" class="input" placeholder="Paste one-time invite link here…" />
-                    <button class="btn btn-primary" style="min-height:44px;margin-top:4px" data-action="submit-join-chan">
-                      Join Channel
-                    </button>
-                  </div>
-                `
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.activeModal === 'channel-invites') {
-    const th = state.threads.find((t) => t.id === state.activeThreadId && t.kind === 'channel');
-    if (!th) return '';
-
-    const activeInvites = th.invites.filter((i) => i.status === 'active');
-    const pastInvites = th.invites.filter((i) => i.status !== 'active');
-
-    const activeRows =
-      activeInvites.length === 0
-        ? `<div class="muted" style="margin-top:8px">No open invite links right now.</div>`
-        : activeInvites
-            .map((inv) => {
-              const creator = resolvePoolDisplay(
-                inv.createdByPoolId,
-                state.localPetnames,
-                state.selfPoolId
-              );
-              const showQr = Boolean(inv.oobLink && state.qrInviteId === inv.inviteId);
-              return `
-                <div class="card-row" style="flex-direction:column;align-items:stretch">
-                  <div style="display:flex;justify-content:space-between">
-                    <strong>Created by ${esc(inv.createdByPoolId === state.selfPoolId ? 'You' : creator.primary)}</strong>
-                    <span class="muted" style="font-size:13.5px">
-                      <span data-countdown-until="${inv.expiresAtMs}">${formatCountdown(inv.expiresAtMs - state.nowMs)}</span> left
-                    </span>
-                  </div>
-                  ${
-                    showQr
-                      ? `<div class="qr-card" style="margin-top:8px;padding:10px">${renderQrCodeSvg(inv.oobLink, 184)}</div>`
-                      : ''
-                  }
-                  <div style="display:flex;gap:8px;margin-top:8px">
-                    ${
-                      inv.oobLink
-                        ? `<button class="btn btn-compact" style="flex:1" data-action="copy-invite-link" data-link="${esc(inv.oobLink)}">Copy Link</button>
-                           <button class="btn btn-compact" data-action="toggle-invite-qr" data-invite-id="${esc(inv.inviteId)}">${showQr ? 'Hide QR' : 'QR Code'}</button>`
-                        : ''
-                    }
-                    <button class="btn btn-compact btn-danger" data-action="revoke-invite" data-invite-id="${esc(inv.inviteId)}">
-                      Cancel Invite
-                    </button>
-                  </div>
-                </div>
-              `;
-            })
-            .join('');
-
-    return `
-      <div class="backdrop js-backdrop">
-        <div class="modal" role="dialog" aria-label="Channel Invites">
-          <div class="modal-hdr">
-            <span class="modal-title">Invite to ${esc(th.channelName || '')}</span>
-            <button class="btn btn-compact" data-action="close-modal">Done</button>
-          </div>
-          <div class="muted" style="font-size:14.5px">
-            Each invite link works for one person and can be cancelled by any member before it is used.
-          </div>
-          <div class="field-col" style="margin-top:12px">
-            <select id="invite-ttl-select" class="input">
-              <option value="900">Link expires in 15 minutes</option>
-              <option value="3600">Link expires in 1 hour</option>
-              <option value="86400" selected>Link expires in 1 day</option>
-              <option value="604800">Link expires in 7 days</option>
-            </select>
-            <button class="btn btn-primary" style="min-height:44px" data-action="create-chan-invite">
-              Create &amp; Copy Invite Link
-            </button>
-          </div>
-
-          <div class="modal-sec">
-            <div style="font-size:16px;font-weight:700">Open Invite Links (${activeInvites.length})</div>
-            ${activeRows}
-          </div>
-
-          ${
-            pastInvites.length > 0
-              ? `
-                <details class="adv-box">
-                  <summary>Used &amp; Cancelled Invites (${pastInvites.length})</summary>
-                  <div class="adv-body">
-                    ${pastInvites
-                      .map(
-                        (inv) => `
-                          <div style="margin-top:6px">
-                            Invite <span class="mono">${esc(inv.inviteId)}</span> · ${esc(inv.status)}
-                          </div>
-                        `
-                      )
-                      .join('')}
-                  </div>
-                </details>
-              `
-              : ''
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  return '';
-}
-
-function renderToasts(): string {
-  if (state.toasts.length === 0) return '';
-  return `
-    <div class="toast-stack">
-      ${state.toasts
-        .map(
-          (t) => `
-            <div class="toast ${t.tone}" data-action="dismiss-toast" data-toast-id="${esc(t.id)}">
-              <div style="font-weight:700">${esc(t.title)}</div>
-              <div class="muted" style="font-size:13.5px;margin-top:2px">${esc(t.detail)}</div>
-            </div>
-          `
-        )
-        .join('')}
-    </div>
-  `;
-}
-
-export function renderApp(): void {
-  const root = document.getElementById('app');
-  if (!root || !state.ready) return;
-
-  // Snapshot active form controls, focus, open <details>, and scroll offsets so background
-  // notifications or timer updates never wipe half-typed modal text or collapse panels!
-  const prevComposer = document.getElementById('composer-input') as HTMLTextAreaElement | null;
-  if (prevComposer) composerDraft = prevComposer.value;
-
-  const activeEl = document.activeElement as HTMLElement | null;
-  const focusedId = activeEl && root.contains(activeEl) ? activeEl.id : '';
-  const savedControls = new Map<
-    string,
-    { value: string; selStart: number | null; selEnd: number | null }
-  >();
-  if (state.activeModal === lastRenderedModal) {
-    const controls = root.querySelectorAll<
-      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-    >('input[id], textarea[id], select[id]');
-    for (const el of controls) {
-      if (el.id === 'composer-input') continue;
-      const selStart = 'selectionStart' in el ? el.selectionStart : null;
-      const selEnd = 'selectionEnd' in el ? el.selectionEnd : null;
-      savedControls.set(el.id, { value: el.value, selStart, selEnd });
-    }
-  }
-
-  const openDetailsSummaries = new Set<string>();
-  for (const det of root.querySelectorAll<HTMLDetailsElement>('details[open]')) {
-    const sum = det.querySelector('summary')?.textContent?.trim();
-    if (sum) openDetailsSummaries.add(sum);
-  }
-
-  const prevDirScroll = root.querySelector('.dir-lists')?.scrollTop ?? 0;
-  const prevModalScroll =
-    state.activeModal === lastRenderedModal
-      ? (root.querySelector('.modal')?.scrollTop ?? 0)
-      : 0;
-  const prevStream = document.getElementById('msg-stream');
-  const prevStreamScroll = prevStream ? prevStream.scrollTop : 0;
-  const wasNearBottom = prevStream
-    ? prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 64
-    : true;
-  const curMsgCount = (state.messagesByThread[state.activeThreadId] || []).length;
-
-  const innerWidget =
-    state.surface === 'bootstrap'
-      ? renderBootstrapInsideWidget()
-      : state.widgetView === 'directory'
-        ? renderDirectoryView()
-        : renderThreadView();
-
-  root.innerHTML = `
-    <div class="widget-frame">
-      ${innerWidget}
-      ${renderInWidgetSheets()}
-      ${renderToasts()}
-    </div>
-  `;
-
-  lastRenderedModal = state.activeModal;
-
-  // Restore saved modal input values & open <details>
-  for (const [id, snap] of savedControls.entries()) {
-    const nextEl = document.getElementById(id) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement
-      | null;
-    if (nextEl) {
-      nextEl.value = snap.value;
-    }
-  }
-  for (const det of root.querySelectorAll<HTMLDetailsElement>('details')) {
-    const sum = det.querySelector('summary')?.textContent?.trim();
-    if (sum && openDetailsSummaries.has(sum)) {
-      det.open = true;
-    }
-  }
-
-  // Bind live MediaStreams to video/audio elements
-  const recVid = document.getElementById('rec-live-video') as HTMLVideoElement | null;
-  if (recVid && activeRecStream) recVid.srcObject = activeRecStream;
-
-  if (state.activeCall) {
-    state.activeCall.participants.forEach((p, idx) => {
-      if (!p.stream) return;
-      const vid = root.querySelector<HTMLVideoElement>(`[data-call-tile-idx="${idx}"]`);
-      if (vid && vid.srcObject !== p.stream) vid.srcObject = p.stream;
-      const aud = root.querySelector<HTMLAudioElement>(`[data-call-audio-idx="${idx}"]`);
-      if (aud && aud.srcObject !== p.stream) aud.srcObject = p.stream;
-    });
-  }
-
-  const nextDir = root.querySelector('.dir-lists');
-  if (nextDir) nextDir.scrollTop = prevDirScroll;
-  const nextModal = root.querySelector('.modal');
-  if (nextModal && prevModalScroll > 0) nextModal.scrollTop = prevModalScroll;
-
-  const streamEl = document.getElementById('msg-stream');
-  if (streamEl) {
-    const threadSwitched = state.activeThreadId !== lastRenderedThreadId;
-    const msgAdded = curMsgCount > lastRenderedMsgCount;
-    if (threadSwitched || msgAdded || wasNearBottom) {
-      streamEl.scrollTop = streamEl.scrollHeight;
-    } else {
-      streamEl.scrollTop = prevStreamScroll;
-    }
-  }
-  lastRenderedThreadId = state.activeThreadId;
-  lastRenderedMsgCount = curMsgCount;
-
-  if (focusedId) {
-    const nextFocus = document.getElementById(focusedId) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | null;
-    if (nextFocus) {
-      nextFocus.focus();
-      const snap = savedControls.get(focusedId);
-      if (focusedId === 'composer-input') {
-        nextFocus.selectionStart = nextFocus.value.length;
-      } else if (snap && snap.selStart !== null && 'setSelectionRange' in nextFocus) {
+function conversation(c: A.Conv): string {
+  const online = A.convOnline(c);
+  const hubs = A.convHubs(c);
+  const left = c.left.includes(A.myPool());
+  const msgs = (app.msgs.get(c.id) ?? []).filter(A.isVisible);
+  let lastDay = '';
+  const rows = msgs
+    .map((m) => {
+      const d = decodeMessage(m.bytes);
+      const mine = m.pool === A.myPool();
+      const dd = day(m.ts);
+      const sep = dd !== lastDay ? `<div class="day">${dd}</div>` : '';
+      lastDay = dd;
+      let body = '';
+      const ct = d.content;
+      if (ct.t === 'text') body = `<p>${esc(ct.text).replace(/\n/g, '<br>')}</p>`;
+      else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size);
+      else if (ct.t === 'leave') return `${sep}<div class="event">${esc(A.memberName(m.pool))} left the channel.</div>`;
+      else if (ct.t === 'private-invite') {
+        let inv: Invite | null = null;
         try {
-          nextFocus.setSelectionRange(snap.selStart, snap.selEnd ?? snap.selStart);
+          inv = A.inspectInvite(ct.invite);
         } catch {
-          // Ignore non-text input types
+          /* expired */
         }
+        const forMe = inv && hex(inv.bound) === A.myPool();
+        body = mine
+          ? '<p class="muted">You offered a private chat.</p>'
+          : forMe
+            ? `<p>${esc(A.memberName(m.pool))} invited you to a private chat.</p><button data-action="accept-private" data-msg="${m.id}">Accept</button>`
+            : `<p class="muted">${esc(A.memberName(m.pool))} offered someone a private chat.</p>`;
       }
-    }
+      const who = c.kind === 2 && !mine ? `<span class="who">${esc(A.memberName(m.pool))}</span>` : '';
+      return `${sep}<div class="msg ${mine ? 'mine' : ''}">${who}${body}<span class="meta">${time(m.ts)} ${mine ? statusMark(m) : ''}</span></div>`;
+    })
+    .join('');
+  void A.markRead(c.id);
+  const via = online ? `Online via ${hubs.map((h) => (A.ownTickets().some((t) => hex(t.hub) === h.key) ? 'your hub' : 'their hub')).join(', ')}` : 'Offline: no hub online. Messages wait here and go out when one comes online.';
+  return `<section class="conv">
+    <header class="conv-head"><button class="icon back" data-action="back" aria-label="Back">‹</button>${c.kind === 1 ? sigil(c.peer!, 34) : '<span class="chan-ico">#</span>'}
+      <span class="grow"><b>${esc(A.convTitle(c))}</b><span class="muted small">${esc(via)}</span></span>
+      <button class="icon" title="Voice call" data-action="call" data-video="0" ${online && !left ? '' : 'disabled'} aria-label="Voice call">☎</button>
+      <button class="icon" title="Video call" data-action="call" data-video="1" ${online && !left ? '' : 'disabled'} aria-label="Video call">▶</button>
+      <button class="icon" title="Details" data-action="modal" data-m="info" data-conv="${c.id}" aria-label="Details">ℹ</button></header>
+    <div id="messages" class="messages">${rows || '<p class="muted center-text">No messages yet.</p>'}</div>
+    ${left ? '<p class="muted pad">You left this channel.</p>' : `<form class="composer" data-action="send"><button type="button" class="icon" data-action="attach" title="Attach a file" aria-label="Attach a file">+</button>
+      <textarea id="compose" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="primary" type="submit">Send</button>
+      <input type="file" id="file" hidden></form>`}</section>`;
+}
+
+function attachment(conv: string, hash: Uint8Array, mime: string, name: string, size: number): string {
+  const key = hex(hash);
+  const url = app.blobUrls.get(key);
+  const tr = app.transfers.get(key);
+  const progress = tr ? `<progress value="${tr.done}" max="${tr.total}"></progress>` : '';
+  if (url && mime.startsWith('image/')) return `<img class="att" src="${url}" alt="${esc(name)}">`;
+  if (url && mime.startsWith('video/')) return `<video class="att" src="${url}" controls></video>`;
+  if (url && mime.startsWith('audio/')) return `<audio src="${url}" controls></audio>`;
+  if (url) return `<a class="file" href="${url}" download="${esc(name)}">${esc(name)}</a>`;
+  return `<button class="file" data-action="fetch" data-conv="${conv}" data-hash="${key}" data-mime="${esc(mime)}">${esc(name)} <span class="muted small">(${(size / 1e6).toFixed(1)} MB)</span></button>${progress}`;
+}
+
+function callView(): string {
+  const call = app.call!;
+  const vids = [...call.remote.keys()].map((id) => `<video autoplay playsinline data-stream="${id}"></video>`).join('');
+  return `<div class="call"><div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="muted">Waiting for others to join…</p>'}</div>
+    <div class="call-bar"><span>${call.participants.length} in call</span><button class="danger" data-action="hangup">Hang up</button></div></div>`;
+}
+
+function attachMedia(): void {
+  const call = app.call;
+  if (!call) return;
+  for (const v of document.querySelectorAll<HTMLVideoElement>('video[data-stream]')) {
+    const id = v.dataset.stream!;
+    const s = id === 'local' ? call.local : call.remote.get(id);
+    if (s && v.srcObject !== s) v.srcObject = s;
   }
 }
 
-export function bindGlobalEvents(): void {
-  const root = document.getElementById('app');
-  const fileInput = document.getElementById('hidden-file-input') as HTMLInputElement | null;
-  if (!root) return;
+function notices(): string {
+  return `<div class="toasts" role="status" aria-live="polite">${app.notices.map((n) => `<div class="toast ${n.kind}">${esc(n.text)}</div>`).join('')}</div>`;
+}
 
-  window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && state.activeModal !== 'none') {
-      state.activeModal = 'none';
-      notify();
+// ---- modals -------------------------------------------------------------------------------
+
+function modal(): string {
+  const m = ui.modal;
+  if (!m) return '';
+  const wrap = (title: string, body: string): string =>
+    `<div class="overlay" data-action="close-modal-bg"><div class="modal" role="dialog" aria-label="${title}"><header><h2>${title}</h2><button class="icon" data-action="close-modal" aria-label="Close">×</button></header>${body}</div></div>`;
+  switch (m.t) {
+    case 'invite':
+      if (!m.link)
+        return wrap(
+          'Invite someone',
+          `<p>Who is this for? Only you see this note; it becomes their name in your contacts.</p><label>Note<input id="note" placeholder="e.g. Mom"></label>
+           ${A.ownTickets().length ? '' : '<p class="note">You have no hub, so they’ll need one: their app will give them a reply to send back to you.</p>'}
+           <button class="primary" data-action="make-invite" ${ui.busy ? 'disabled' : ''}>Create invite link</button>`,
+        );
+      return wrap(
+        'Invite link',
+        `<p>Send this link through email or any messenger. It works once and expires in 7 days.</p><textarea readonly rows="4" id="invlink">${esc(m.link)}</textarea>
+         <div class="row"><button class="primary" data-action="copy" data-text="${esc(m.link)}">Copy</button>${'share' in navigator ? `<button data-action="share" data-text="${esc(m.link)}">Share…</button>` : ''}</div><div class="qr">${qr(m.link)}</div>`,
+      );
+    case 'paste':
+      return wrap('Paste a link', `<p>Paste an invite, a reply, or a hub pairing link.</p><textarea id="pasted" rows="4"></textarea><button class="primary" data-action="use-pasted">Open</button>`);
+    case 'accept':
+      return wrap(
+        'You’ve been invited',
+        `<div class="who-card">${sigil(hex(m.inv.pool), 48)}<p>Someone invited you to talk on saymore. What do you want to call them? Only you see this name.</p></div>
+         <label>Name<input id="cname" placeholder="e.g. Alice"></label><button class="primary" data-action="accept-invite" ${ui.busy ? 'disabled' : ''}>Add contact</button>`,
+      );
+    case 'reply':
+      return wrap(
+        'Send this reply back',
+        `<p>${esc(m.name || 'They')} don’t have a hub, so send them this reply through the same channel. When they open it, you’re connected.</p><textarea readonly rows="4">${esc(m.link)}</textarea>
+         <div class="row"><button class="primary" data-action="copy" data-text="${esc(m.link)}">Copy</button>${'share' in navigator ? `<button data-action="share" data-text="${esc(m.link)}">Share…</button>` : ''}</div><div class="qr">${qr(m.link)}</div>`,
+      );
+    case 'pair':
+      return wrap(
+        'Add this hub?',
+        `<p>This adds the hub at <b>${esc(m.inv.tickets[0]?.rec.addrs.join(', ') ?? '')}</b> (port ${m.inv.tickets[0]?.rec.port}) to your identity. It will carry your conversations and hold messages while your devices are offline.</p>
+         <button class="primary" data-action="pair" ${ui.busy ? 'disabled' : ''}>Add hub</button>`,
+      );
+    case 'channel': {
+      const opts = [...app.contacts.values()].map((c) => `<label class="check"><input type="checkbox" name="member" value="${c.pool}"> ${sigil(c.pool, 22)} ${esc(c.name)}</label>`).join('');
+      return wrap(
+        'New channel',
+        `<p>A channel’s members are fixed when you create it. People can leave, but nobody can be added later.</p><div class="checks">${opts}</div>
+         <label>Name (only you see it)<input id="chname"></label><button class="primary" data-action="make-channel" ${ui.busy ? 'disabled' : ''}>Create channel</button>`,
+      );
     }
-  });
-
-  root.addEventListener('input', (ev) => {
-    const target = ev.target as HTMLElement;
-    if (target && target.id === 'composer-input') {
-      composerDraft = (target as HTMLTextAreaElement).value;
-    }
-  });
-
-  root.addEventListener('keydown', (ev) => {
-    const target = ev.target as HTMLElement;
-    if (!target || ev.key !== 'Enter') return;
-    if (target.id === 'composer-input' && !ev.shiftKey) {
-      ev.preventDefault();
-      const text = (target as HTMLTextAreaElement).value;
-      clearComposerDom();
-      sendChatMessage(state.activeThreadId, text, null);
-    } else if (target.id === 'self-petname-input') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="save-self-petname"]')?.click();
-    } else if (target.id === 'contact-petname-input') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="save-contact-petname"]')?.click();
-    } else if (target.id === 'oob-uri-input' || target.id === 'oob-petname-input') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="submit-add-contact"]')?.click();
-    } else if (target.id === 'new-chan-name') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="submit-create-chan"]')?.click();
-    } else if (target.id === 'join-invite-link') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="submit-join-chan"]')?.click();
-    } else if (target.id === 'pool-link-input') {
-      ev.preventDefault();
-      root.querySelector<HTMLElement>('[data-action="merge-pool-token"]')?.click();
-    }
-  });
-
-  root.addEventListener('dragover', (ev) => {
-    ev.preventDefault();
-    document.getElementById('msg-stream')?.classList.add('dragover');
-  });
-  root.addEventListener('dragleave', () => {
-    document.getElementById('msg-stream')?.classList.remove('dragover');
-  });
-  root.addEventListener('drop', async (ev) => {
-    ev.preventDefault();
-    document.getElementById('msg-stream')?.classList.remove('dragover');
-    const file = ev.dataTransfer?.files?.[0];
-    if (file && state.surface === 'app' && state.activeThreadId) {
-      try {
-        state.widgetView = 'thread';
-        const att = await attachmentFromFile(file);
-        const text = composerDraft;
-        clearComposerDom();
-        sendChatMessage(state.activeThreadId, text, att);
-      } catch (err) {
-        pushToast('warn', 'Could Not Attach File', (err as Error).message);
+    case 'info': {
+      const c = app.convs.get(m.conv)!;
+      const rr = `<label class="check"><input type="checkbox" data-action="toggle-rr" ${c.readReceipts ? 'checked' : ''}> Send read receipts here</label>`;
+      if (c.kind === 1) {
+        const ct = app.contacts.get(c.peer!);
+        return wrap(
+          'Contact',
+          `<div class="who-card">${sigil(c.peer!, 48)}<p class="mono small">${c.peer!.slice(0, 16)}…</p></div><label>Name<input id="rename" value="${esc(ct?.name ?? '')}"></label><button data-action="rename">Save name</button>${rr}`,
+        );
       }
+      const members = c.members
+        .map(
+          (p) =>
+            `<li>${sigil(p, 22)} ${esc(A.memberName(p))}${c.left.includes(p) ? ' <span class="muted small">(left)</span>' : ''}${p !== A.myPool() && !app.contacts.has(p) && !c.left.includes(p) ? ` <button class="link" data-action="private" data-pool="${p}">Start private chat</button>` : ''}</li>`,
+        )
+        .join('');
+      return wrap(
+        'Channel',
+        `<label>Name (only you see it)<input id="rename" value="${esc(c.name ?? '')}"></label><button data-action="rename">Save name</button><h3>Members</h3><ul class="members">${members}</ul>${rr}
+         ${c.left.includes(A.myPool()) ? '' : '<button class="danger" data-action="leave">Leave channel</button>'}`,
+      );
     }
-  });
-
-  window.addEventListener('paste', async (ev) => {
-    if (state.surface !== 'app' || state.widgetView !== 'thread' || !state.activeThreadId) return;
-    const files = ev.clipboardData?.files;
-    if (files && files.length > 0) {
-      ev.preventDefault();
-      try {
-        const att = await attachmentFromFile(files[0]);
-        const text = composerDraft;
-        clearComposerDom();
-        sendChatMessage(state.activeThreadId, text, att);
-      } catch (err) {
-        pushToast('warn', 'Could Not Paste File', (err as Error).message);
+    case 'settings':
+      return wrap(
+        'Settings',
+        `<div class="stack"><button data-action="modal" data-m="devices">Devices</button><button data-action="modal" data-m="hubs">Hubs</button></div>
+         <p class="muted small">Identity ${sigil(A.myPool(), 18)} <span class="mono">${A.myPool().slice(0, 16)}…</span></p>
+         <p class="muted small">saymore can’t notify you while it’s closed: there are no push servers. Messages wait on a hub until you open the app.</p>
+         <p class="muted small">Version ${esc((globalThis as unknown as { SAYMORE_VERSION?: string }).SAYMORE_VERSION ?? '')}</p>`,
+      );
+    case 'devices': {
+      const st = A.myState()!;
+      const rows = st.keys
+        .filter((k) => k.role === A.Role.Device)
+        .map((k) => {
+          const mine = A.eq(k.key, A.myPub());
+          const susp = A.isSuspended(st, k.key);
+          return `<li>${mine ? '<b>This device</b>' : `Device ${hex(k.key).slice(0, 8)}`} <span class="muted small">since ${day(k.added)}${susp ? ' · suspended' : ''}</span>${!mine && !susp ? ` <button class="link danger" data-action="suspend" data-key="${hex(k.key)}">Suspend</button>` : ''}</li>`;
+        })
+        .join('');
+      return wrap(
+        'Devices',
+        `<ul class="members">${rows}</ul><p class="muted small">Suspending a lost device cuts it off at once. It’s removed after 7 days unless it contests.</p>
+         <p>Recovery code: ${st.recovery ? 'set' : 'not set'}. ${st.recovery ? '' : 'You’ll create one when you link a second device.'}</p>
+         <button class="primary" data-action="link-device">Link a device</button>`,
+      );
+    }
+    case 'link-device':
+      return wrap(
+        'Link a device',
+        m.link
+          ? `<p>Open this link on the new device (or scan the code). It works once, for one hour.</p><textarea readonly rows="4">${esc(m.link)}</textarea><button data-action="copy" data-text="${esc(m.link)}">Copy</button><div class="qr">${qr(m.link)}</div>`
+          : '<p>Preparing…</p>',
+      );
+    case 'recovery':
+      return wrap(
+        'Your recovery code',
+        `<p>Before a second device joins, your identity needs a recovery code. It settles disagreements between your devices (for example, if a stolen device fights back). Write it down and keep it somewhere safe; it isn’t stored anywhere.</p>
+         <p class="code mono">${m.code}</p><label>Type it again to confirm<input id="rconfirm" autocomplete="off"></label><button class="primary" data-action="confirm-recovery">I’ve saved it</button>`,
+      );
+    case 'resolve': {
+      const st = A.myState()!;
+      const parties = new Set<string>();
+      for (const s of st.suspensions.filter((x) => x.contested)) {
+        parties.add(hex(s.by));
+        parties.add(hex(s.target));
       }
+      const opts = [...parties].map((k) => `<label class="check"><input type="checkbox" name="rm" value="${k}"> ${k === hex(A.myPub()) ? 'This device' : `Device ${k.slice(0, 8)}`}</label>`).join('');
+      return wrap('Settle with your recovery code', `<p>Choose the device(s) to remove.</p><div class="checks">${opts}</div><label>Recovery code<input id="rcode" autocomplete="off"></label><button class="danger" data-action="resolve">Remove</button>`);
     }
-  });
+    case 'hubs': {
+      const st = A.myState()!;
+      const rows = st.hubs
+        .map((h) => {
+          const k = hex(h.key);
+          const adm = app.hubAdmin.get(k);
+          const s = A.hubState(k);
+          const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
+          return `<li><b>${esc(h.rec.addrs.join(', '))}</b> port ${h.rec.port} <span class="dot ${s === 'open' ? 'on' : ''}"></span> ${s === 'open' ? 'online' : 'offline'}
+            ${adm ? `<div class="muted small">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')} · mapping: ${esc(adm.portmap_method ?? '')}</div>
+              <label>Keep history (days, 0 = forever)<input id="ret-${k}" value="${esc(adm.retention_days || '0')}"></label><button data-action="hub-save" data-key="${k}">Save</button>` : s === 'open' ? `<button class="link" data-action="hub-admin" data-key="${k}">Details</button>` : ''}
+            <button class="link danger" data-action="hub-remove" data-key="${k}">Remove</button></li>`;
+        })
+        .join('');
+      return wrap('Hubs', `<ul class="members">${rows || '<li class="muted">No hubs yet.</li>'}</ul><button class="primary" data-action="modal" data-m="add-hub">Add a hub</button>`);
+    }
+    case 'add-hub':
+      return wrap(
+        'Set up a hub',
+        `<p>A hub is a small program for an always-on Linux computer (a home server, a Raspberry Pi, or a rented server). It makes you reachable, keeps your messages while your devices are offline, and carries your calls.</p>
+         <ol><li>Download it for your computer: <a href="releases/latest/saymore-hub-x86_64-linux.tar.gz">x86-64</a> · <a href="releases/latest/saymore-hub-aarch64-linux.tar.gz">ARM64</a></li>
+         <li>Unpack and install: <code>sudo ./install.sh</code></li>
+         <li>Pair it: <code>sudo -u saymore-hub saymore-hub pair</code>, then open the link it prints here (Paste a link).</li></ol>
+         <p class="muted small">At home, the hub asks your router to open its port. If that doesn’t work, forward the UDP port it shows to that computer.</p>`,
+      );
+  }
+}
 
-  if (fileInput) {
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files?.[0];
-      if (file && state.activeThreadId) {
+// ---- events -------------------------------------------------------------------------------
+
+const val = (id: string): string => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
+
+async function guarded(fn: () => Promise<void>): Promise<void> {
+  ui.busy = true;
+  render();
+  try {
+    await fn();
+  } catch (e) {
+    A.notify((e as Error).message || String(e), 'error');
+  } finally {
+    ui.busy = false;
+    render();
+  }
+}
+
+function pinPair(): string {
+  const a = val('pin1');
+  if (!/^\d{6,}$/.test(a)) throw new Error('Use a PIN of at least 6 digits.');
+  if (a !== val('pin2')) throw new Error('The two PINs don’t match.');
+  return a;
+}
+
+async function processPendingLink(): Promise<void> {
+  const p = app.pendingLink;
+  if (!p || !app.identity || A.isLocked()) return;
+  app.pendingLink = null;
+  try {
+    if (p.kind === 'i') {
+      const inv = A.inspectInvite(p.data);
+      if (inv.kind === A.InviteKind.Device) {
+        if (A.ownStatus() === 'joining') await A.joinWithDeviceInvite(inv);
+        else A.notify('This link adds a new device. Open it on the device you want to add.', 'error');
+      } else if (inv.kind === A.InviteKind.HubPairing) ui.modal = { t: 'pair', inv };
+      else ui.modal = { t: 'accept', inv };
+    } else if (p.kind === 'r') {
+      await A.acceptReply(p.data);
+      A.notify('Connected.');
+    } else if (p.kind === 'h') {
+      ui.modal = { t: 'pair', inv: A.inspectInvite(p.data) };
+    }
+  } catch (e) {
+    A.notify((e as Error).message, 'error');
+  }
+  render();
+}
+
+async function act(el: HTMLElement, e: Event): Promise<void> {
+  const a = el.dataset.action!;
+  const d = el.dataset;
+  switch (a) {
+    case 'onb':
+      ui.onboarding = d.step as typeof ui.onboarding;
+      return render();
+    case 'create-pin':
+      return guarded(async () => {
+        await A.createIdentity('pin', pinPair());
+        await afterUnlock();
+      });
+    case 'create-passkey':
+      return guarded(async () => {
+        await A.createIdentity('passkey');
+        await afterUnlock();
+      });
+    case 'join-pin':
+    case 'join-passkey':
+      return guarded(async () => {
+        if (!app.pendingLink) {
+          const p = A.parseLink(val('devlink'));
+          if (!p) throw new Error('Paste the link from your other device.');
+          app.pendingLink = p;
+        }
+        const inv = A.inspectInvite(app.pendingLink.data);
+        if (inv.kind !== A.InviteKind.Device) throw new Error('That isn’t a device link.');
+        const pin = a === 'join-pin' ? pinPair() : undefined;
+        await A.createJoiningKey(a === 'join-pin' ? 'pin' : 'passkey', hex(inv.pool), pin);
+        await afterUnlock();
+      });
+    case 'unlock-pin':
+      return guarded(async () => {
         try {
-          const att = await attachmentFromFile(file);
-          const text = composerDraft;
-          clearComposerDom();
-          sendChatMessage(state.activeThreadId, text, att);
-        } catch (err) {
-          pushToast('warn', 'Could Not Attach File', (err as Error).message);
+          await A.unlockApp(val('pin'));
+        } catch {
+          throw new Error('That PIN isn’t right.');
         }
-        fileInput.value = '';
+        await afterUnlock();
+      });
+    case 'unlock-passkey':
+      return guarded(async () => {
+        await A.unlockApp();
+        await afterUnlock();
+      });
+    case 'dismiss-wiped':
+      localStorage.removeItem('saymore-wiped');
+      return render();
+    case 'open':
+      ui.conv = d.conv!;
+      return render();
+    case 'back':
+      ui.conv = null;
+      return render();
+    case 'modal':
+      if (d.m === 'info') ui.modal = { t: 'info', conv: d.conv! };
+      else ui.modal = { t: d.m } as Modal;
+      if (d.m === 'hubs') for (const h of A.myState()?.hubs ?? []) A.refreshHubAdmin(hex(h.key));
+      return render();
+    case 'close-modal':
+      ui.modal = null;
+      return render();
+    case 'close-modal-bg':
+      if (e.target === el) {
+        ui.modal = null;
+        render();
       }
-    });
-  }
-
-  root.addEventListener('click', async (ev) => {
-    const targetEl = ev.target as HTMLElement;
-    // Clicking directly on the dark backdrop outside a sheet closes the sheet cleanly
-    if (targetEl.classList.contains('js-backdrop')) {
-      state.activeModal = 'none';
-      notify();
       return;
+    case 'copy':
+      await navigator.clipboard.writeText(d.text!).then(
+        () => A.notify('Copied.'),
+        () => A.notify('Couldn’t copy; select the text instead.', 'error'),
+      );
+      return;
+    case 'share':
+      await navigator.share({ text: d.text!, title: 'saymore' }).catch(() => undefined);
+      return;
+    case 'make-invite':
+      return guarded(async () => {
+        const note = val('note');
+        ui.modal = { t: 'invite', note, link: await A.createContactInvite(note) };
+      });
+    case 'use-pasted': {
+      const p = A.parseLink(val('pasted'));
+      if (!p) return A.notify('That doesn’t look like an saymore link.', 'error');
+      app.pendingLink = p;
+      ui.modal = null;
+      return processPendingLink();
     }
+    case 'accept-invite':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'accept') return;
+        const name = val('cname');
+        const reply = await A.acceptContactInvite(ui.modal.inv, name);
+        ui.modal = reply ? { t: 'reply', link: reply, name } : null;
+        if (!reply) A.notify('Contact added.');
+      });
+    case 'accept-private':
+      return guarded(async () => {
+        const msg = [...app.msgs.values()].flat().find((m) => m.id === d.msg);
+        if (!msg) return;
+        const ct = decodeMessage(msg.bytes).content;
+        if (ct.t !== 'private-invite') return;
+        const inv = A.inspectInvite(ct.invite);
+        await A.acceptContactInvite(inv, A.memberName(msg.pool));
+        A.notify('Private chat ready.');
+      });
+    case 'pair':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'pair') return;
+        await A.pairHub(ui.modal.inv);
+        ui.modal = null;
+      });
+    case 'make-channel':
+      return guarded(async () => {
+        const members = [...document.querySelectorAll<HTMLInputElement>('input[name=member]:checked')].map((x) => x.value);
+        if (members.length < 2) throw new Error('Pick at least two contacts.');
+        ui.conv = await A.createChannel(members, val('chname'));
+        ui.modal = null;
+      });
+    case 'send': {
+      e.preventDefault();
+      const text = val('compose').trim();
+      if (!text || !ui.conv) return;
+      (document.getElementById('compose') as HTMLTextAreaElement).value = '';
+      return guarded(async () => void (await A.send(ui.conv!, { t: 'text', text })));
+    }
+    case 'attach':
+      document.getElementById('file')?.click();
+      return;
+    case 'fetch':
+      return guarded(async () => void (await A.blobUrl(d.conv!, unhex(d.hash!), d.mime!)));
+    case 'rename':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'info') return;
+        const c = app.convs.get(ui.modal.conv)!;
+        if (c.kind === 1) await A.renameContact(c.peer!, val('rename'));
+        else await A.renameChannel(c.id, val('rename'));
+        A.notify('Saved.');
+      });
+    case 'toggle-rr':
+      if (ui.modal?.t === 'info') await A.setReadReceipts(ui.modal.conv, (el as HTMLInputElement).checked);
+      return;
+    case 'leave':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'info') return;
+        await A.leaveChannel(ui.modal.conv);
+        ui.modal = null;
+      });
+    case 'private':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'info') return;
+        await A.offerPrivateChat(ui.modal.conv, d.pool!);
+        A.notify('Private chat offered.');
+      });
+    case 'suspend':
+      if (!confirm('Suspend this device? It stops working at once and is removed after 7 days unless it contests.')) return;
+      return guarded(async () => void (await A.suspendKey(unhex(d.key!))));
+    case 'contest':
+      return guarded(async () => void (await A.contestSuspension()));
+    case 'link-device':
+      return guarded(async () => {
+        try {
+          ui.modal = { t: 'link-device', link: await A.createDeviceInvite() };
+        } catch (err) {
+          if ((err as Error).message === 'needs-recovery') ui.modal = { t: 'recovery', code: newRecoveryCode(), next: 'link-device' };
+          else throw err;
+        }
+      });
+    case 'confirm-recovery':
+      return guarded(async () => {
+        if (ui.modal?.t !== 'recovery') return;
+        const norm = (s: string): string => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (norm(val('rconfirm')) !== norm(ui.modal.code)) throw new Error('That doesn’t match. Check what you wrote down.');
+        await A.setRecovery(ui.modal.code);
+        ui.modal = { t: 'link-device', link: await A.createDeviceInvite() };
+      });
+    case 'resolve':
+      return guarded(async () => {
+        const rm = [...document.querySelectorAll<HTMLInputElement>('input[name=rm]:checked')].map((x) => unhex(x.value));
+        if (!rm.length) throw new Error('Choose at least one device.');
+        await A.resolveDispute(val('rcode'), rm);
+        ui.modal = null;
+      });
+    case 'approve':
+      return guarded(() => A.approveProposal(d.h!));
+    case 'reject':
+      A.rejectProposal(d.h!);
+      return;
+    case 'hub-admin':
+      A.refreshHubAdmin(d.key!);
+      return;
+    case 'hub-save':
+      A.refreshHubAdmin(d.key!, { retention_days: val(`ret-${d.key}`) });
+      return A.notify('Saved.');
+    case 'hub-remove':
+      if (!confirm('Remove this hub from your identity? Conversations it carried continue only through other hubs.')) return;
+      return guarded(async () => void (await A.removeHub(unhex(d.key!))));
+    case 'call':
+      return guarded(async () => void (await A.startCall(ui.conv!, d.video === '1')));
+    case 'join-call':
+      ui.conv = d.conv!;
+      return guarded(async () => void (await A.startCall(d.conv!, d.video === '1')));
+    case 'dismiss-call':
+      app.incomingCalls.delete(d.conv!);
+      return render();
+    case 'hangup':
+      A.endCall();
+      return;
+    case 'update':
+      ui.updateReady?.();
+      return;
+  }
+}
 
-    const btn = targetEl.closest<HTMLElement>('[data-action]');
-    if (!btn) return;
-    const action = btn.dataset.action;
+async function afterUnlock(): Promise<void> {
+  A.connectHubs();
+  await processPendingLink();
+}
 
-    switch (action) {
-      case 'boot-open-local':
-        setSurface('app');
-        break;
-      case 'cycle-theme': {
-        const order: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark'];
-        setTheme(order[(order.indexOf(state.theme) + 1) % order.length]);
-        break;
-      }
-      case 'select-thread':
-        if (btn.dataset.threadId) selectThread(btn.dataset.threadId);
-        break;
-      case 'back-directory':
-        showDirectory();
-        break;
-      case 'share-app-link': {
-        const link = generateRandomDistributionLink();
-        state.sharedAppLink = link;
-        state.activeModal = 'share-app';
-        state.lastQrCopiedOk = await tryCopyClipboard(link);
-        notify();
-        break;
-      }
-      case 'copy-shared-app-link':
-        if (state.sharedAppLink) {
-          state.lastQrCopiedOk = await tryCopyClipboard(state.sharedAppLink);
-          notify();
-          await copyText(state.sharedAppLink, 'App Link');
-        }
-        break;
-      case 'open-share-contact': {
-        const link = generateMyContactLink();
-        state.sharedContactLink = link;
-        state.activeModal = 'share-contact';
-        state.lastQrCopiedOk = await tryCopyClipboard(link);
-        notify();
-        break;
-      }
-      case 'copy-contact-link':
-        if (state.sharedContactLink) {
-          state.lastQrCopiedOk = await tryCopyClipboard(state.sharedContactLink);
-          notify();
-          await copyText(state.sharedContactLink, 'My Contact Link');
-        }
-        break;
-      case 'open-link-device': {
-        const uri = generatePoolLinkUri();
-        state.poolLinkUri = uri;
-        state.activeModal = 'link-device';
-        state.lastQrCopiedOk = await tryCopyClipboard(uri);
-        notify();
-        break;
-      }
-      case 'copy-pool-link-uri':
-        if (state.poolLinkUri) {
-          state.lastQrCopiedOk = await tryCopyClipboard(state.poolLinkUri);
-          notify();
-          await copyText(state.poolLinkUri, 'Device Link');
-        }
-        break;
-      case 'merge-pool-token': {
-        const tok = (document.getElementById('pool-link-input') as HTMLInputElement | null)?.value || '';
-        await connectDeviceWithPoolUri(tok);
-        break;
-      }
-      case 'open-self-pool':
-        state.activeModal = 'self-pool';
-        notify();
-        break;
-      case 'inspect-pool':
-        if (btn.dataset.poolId) {
-          if (btn.dataset.poolId === state.selfPoolId) {
-            state.activeModal = 'self-pool';
-          } else {
-            state.inspectedPoolId = btn.dataset.poolId;
-            state.activeModal = 'contact-pool';
-          }
-          notify();
-        }
-        break;
-      case 'open-new-dialog':
-        state.activeModal = 'new-dialog';
-        notify();
-        break;
-      case 'new-tab':
-        if (
-          btn.dataset.tab === 'contact' ||
-          btn.dataset.tab === 'create-chan' ||
-          btn.dataset.tab === 'join-chan'
-        ) {
-          newDialogTab = btn.dataset.tab;
-          notify();
-        }
-        break;
-      case 'submit-add-contact': {
-        const uri = (document.getElementById('oob-uri-input') as HTMLInputElement | null)?.value || '';
-        const pet = (document.getElementById('oob-petname-input') as HTMLInputElement | null)?.value || '';
-        await addContactFromLink(uri, pet);
-        break;
-      }
-      case 'submit-create-chan': {
-        const name = (document.getElementById('new-chan-name') as HTMLInputElement | null)?.value || '';
-        createNewChannel(name);
-        break;
-      }
-      case 'submit-join-chan': {
-        const link = (document.getElementById('join-invite-link') as HTMLInputElement | null)?.value || '';
-        await redeemChannelInviteLink(link);
-        break;
-      }
-      case 'open-channel-invites':
-        state.activeModal = 'channel-invites';
-        notify();
-        break;
-      case 'create-chan-invite': {
-        const sel = document.getElementById('invite-ttl-select') as HTMLSelectElement | null;
-        const inv = createSingleUseInvite(state.activeThreadId, Number(sel?.value || '86400'));
-        if (inv) {
-          state.qrInviteId = inv.inviteId;
-          notify();
-          await copyText(inv.oobLink, 'Channel Invite Link');
-        }
-        break;
-      }
-      case 'toggle-invite-qr':
-        if (btn.dataset.inviteId) {
-          state.qrInviteId = state.qrInviteId === btn.dataset.inviteId ? null : btn.dataset.inviteId;
-          notify();
-        }
-        break;
-      case 'copy-invite-link':
-        if (btn.dataset.link) await copyText(btn.dataset.link, 'Invite Link');
-        break;
-      case 'revoke-invite':
-        if (btn.dataset.inviteId) revokeChannelInvite(state.activeThreadId, btn.dataset.inviteId);
-        break;
-      case 'close-modal':
-        state.activeModal = 'none';
-        notify();
-        break;
-      case 'open-lightbox':
-        state.lightboxUrl = btn.dataset.url || null;
-        state.lightboxCaption = btn.dataset.caption || null;
-        state.activeModal = 'lightbox';
-        notify();
-        break;
-      case 'save-self-petname': {
-        const val = (document.getElementById('self-petname-input') as HTMLInputElement | null)?.value || '';
-        setLocalPetname(state.selfPoolId, val);
-        break;
-      }
-      case 'save-contact-petname': {
-        const pid = btn.dataset.poolId;
-        const val = (document.getElementById('contact-petname-input') as HTMLInputElement | null)?.value || '';
-        if (pid) {
-          setLocalPetname(pid, val);
-          state.activeModal = 'none';
-          notify();
-        }
-        break;
-      }
-      case 'clear-contact-petname': {
-        const pid = btn.dataset.poolId;
-        if (pid) {
-          setLocalPetname(pid, '');
-          state.activeModal = 'none';
-          notify();
-        }
-        break;
-      }
-      case 'pool-rotate-key':
-        if (btn.dataset.keyId) initiateKeyTransition('rotate', btn.dataset.keyId);
-        break;
-      case 'pool-prune-key':
-        if (btn.dataset.keyId) initiateKeyTransition('prune', btn.dataset.keyId);
-        break;
-      case 'approve-proposal':
-        approvePendingProposal();
-        break;
-      case 'attach-file':
-        fileInput?.click();
-        break;
-      case 'send-msg': {
-        const curEl = document.getElementById('composer-input') as HTMLTextAreaElement | null;
-        const text = curEl ? curEl.value : composerDraft;
-        clearComposerDom();
-        sendChatMessage(state.activeThreadId, text, null);
-        break;
-      }
-      case 'rec-start-audio':
-        if (state.recordingMode !== 'none') break;
-        state.recordingMode = 'audio';
-        state.recordingSeconds = 0;
-        activeRecStream = await startInlineCapture('audio');
-        notify();
-        break;
-      case 'rec-start-video':
-        if (state.recordingMode !== 'none') break;
-        state.recordingMode = 'video';
-        state.recordingSeconds = 0;
-        activeRecStream = await startInlineCapture('video');
-        notify();
-        break;
-      case 'rec-cancel':
-        if (state.recordingMode !== 'none') {
-          await stopInlineCapture(state.recordingMode, true);
-          activeRecStream = null;
-          state.recordingMode = 'none';
-          notify();
-        }
-        break;
-      case 'rec-finish':
-        if (state.recordingMode !== 'none') {
-          const att = await stopInlineCapture(state.recordingMode, false);
-          activeRecStream = null;
-          state.recordingMode = 'none';
-          if (att) {
-            const text = composerDraft;
-            clearComposerDom();
-            sendChatMessage(state.activeThreadId, text, att);
-          } else {
-            notify();
-          }
-        }
-        break;
-      case 'start-audio-call':
-        await startOrJoinMeshCall(state.activeThreadId, false);
-        break;
-      case 'start-video-call':
-        await startOrJoinMeshCall(state.activeThreadId, true);
-        break;
-      case 'call-toggle-mic':
-        if (state.activeCall) {
-          state.activeCall.selfMicOn = !state.activeCall.selfMicOn;
-          const selfP = state.activeCall.participants.find((p) => p.isSelf);
-          if (selfP) selfP.micOn = state.activeCall.selfMicOn;
-          toggleCallAudioTrack(state.activeCall.selfMicOn);
-          notify();
-        }
-        break;
-      case 'call-toggle-cam':
-        if (state.activeCall) {
-          state.activeCall.selfCamOn = !state.activeCall.selfCamOn;
-          const selfP = state.activeCall.participants.find((p) => p.isSelf);
-          if (selfP) selfP.camOn = state.activeCall.selfCamOn;
-          toggleCallVideoTrack(state.activeCall.selfCamOn);
-          notify();
-        }
-        break;
-      case 'call-toggle-collapse':
-        if (state.activeCall) {
-          state.activeCall.collapsed = !state.activeCall.collapsed;
-          if (state.activeCall.collapsed) state.activeCall.fullscreen = false;
-          notify();
-        }
-        break;
-      case 'call-toggle-fullscreen':
-        if (state.activeCall) {
-          state.activeCall.fullscreen = !state.activeCall.fullscreen;
-          if (state.activeCall.fullscreen) state.activeCall.collapsed = false;
-          notify();
-        }
-        break;
-      case 'call-leave':
-        endMeshCall();
-        break;
-      case 'incoming-answer':
-        await acceptIncomingMeshCall();
-        break;
-      case 'incoming-decline':
-        declineIncomingMeshCall();
-        break;
-      case 'dismiss-toast':
-        if (btn.dataset.toastId) dismissToast(btn.dataset.toastId);
-        break;
+export async function start(): Promise<void> {
+  ui.passkey = await passkeyAvailable();
+  A.subscribe(render);
+  const r = root();
+  r.addEventListener('click', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    if (!el || el.tagName === 'FORM' || (el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox')) return;
+    void act(el, e);
+  });
+  r.addEventListener('change', (e) => {
+    const el = e.target as HTMLElement;
+    if (el.id === 'file') {
+      const f = (el as HTMLInputElement).files?.[0];
+      if (f && ui.conv) void guarded(() => A.sendFile(ui.conv!, f));
+    } else if (el.dataset.action) void act(el, e);
+  });
+  r.addEventListener('submit', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    if (el) void act(el, e);
+  });
+  r.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    if (t.id === 'compose' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      t.closest('form')?.requestSubmit();
+    } else if (t.id === 'pin' && e.key === 'Enter') {
+      (document.querySelector('[data-action=unlock-pin]') as HTMLElement | null)?.click();
     }
   });
+  render();
 }
+
+export { processPendingLink };

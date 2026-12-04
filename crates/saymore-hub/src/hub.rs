@@ -75,6 +75,8 @@ pub struct Hub {
     next_portmap: Instant,
     next_daily: Instant,
     pub calls: Calls,
+    /// Bound to addresses given on the command line: announce exactly those.
+    explicit_bind: bool,
 }
 
 fn ip_of(a: &Addr) -> IpAddr {
@@ -138,6 +140,7 @@ impl Hub {
             next_portmap: Instant::now(),
             next_daily: Instant::now(),
             calls,
+            explicit_bind: !bind.is_empty(),
         };
         if bind.is_empty() && hub.store.setting("portmap").as_deref() != Some("off") {
             hub.start_portmap();
@@ -172,7 +175,11 @@ impl Hub {
             .setting("addrs")
             .map(|s| s.split(',').filter_map(|a| a.trim().parse().ok()).collect())
             .unwrap_or_default();
-        let mut addrs = portmap::addresses(self.mapping.as_ref(), &manual);
+        let mut addrs = if self.explicit_bind {
+            manual.clone()
+        } else {
+            portmap::addresses(self.mapping.as_ref(), &manual)
+        };
         for s in self.local_addrs() {
             let ip = s.ip();
             if !ip.is_loopback() && !ip.is_unspecified() && !addrs.contains(&ip) {
@@ -609,6 +616,11 @@ impl Hub {
         let r = match (f.t, &auth) {
             (frame::HELLO, Auth::None) => self.on_hello(addr, &f),
             (frame::PAIR, Auth::Guest { .. }) => self.on_pair(addr, &f, &auth),
+            // A suspended device can still contest its suspension (D13).
+            (frame::OPS, Auth::Guest { pool, .. }) => {
+                let pool = *pool;
+                self.on_ops(addr, &f, &pool)
+            }
             (frame::REDEEM, Auth::Guest { .. }) => self.on_redeem(addr, &f, &auth),
             (frame::PROPOSE, Auth::Guest { .. } | Auth::Member { .. }) => {
                 self.on_propose(addr, &f, &auth)
@@ -938,10 +950,14 @@ impl Hub {
                 // Tell the owner's devices about their new contact.
                 let cf = self.conv_frame(&conv, &owner);
                 let lf = Frame::new(frame::OPS_AT).bytes(log.clone());
+                let nf = Frame::new(frame::REDEEMED)
+                    .bytes(log.clone())
+                    .bytes(token.to_vec());
                 let owners: Vec<SocketAddr> = self.member_sessions(&owner);
                 for a in owners {
-                    self.send(&a, &lf);
                     self.send(&a, &cf);
+                    self.send(&a, &lf);
+                    self.send(&a, &nf);
                 }
             }
             2 => {
@@ -1073,6 +1089,12 @@ impl Hub {
                 let _ = self.store.put_pool_log(&target, &log);
                 if pairing {
                     let _ = self.store.set_setting("owner_pool", &hex(&target));
+                    let own = Conv {
+                        id: saymore_core::msg::dm_id(&target, &target),
+                        kind: 1,
+                        data: vec![],
+                    };
+                    let _ = self.store.add_conv(&own, &[target], now);
                     if let Some(s) = self.sessions.get_mut(&addr)
                         && let Auth::Guest { key, pool, .. } = s.auth.clone()
                     {
@@ -1247,6 +1269,14 @@ impl Hub {
         let Some(cursor) = cursor else {
             return Ok(None);
         };
+        if matches!(m.content, Content::Sync(_))
+            && m.conv != saymore_core::msg::dm_id(&m.pool, &m.pool)
+        {
+            return Err((
+                frame::E_DENIED,
+                "sync data belongs in the pool's own conversation",
+            ));
+        }
         if m.content == Content::Leave {
             let _ = self.store.mark_left(&m.conv, &m.pool, m.ts);
         }
@@ -1310,11 +1340,21 @@ impl Hub {
         };
         let _ = self.store.add_conv(&conv, &ro.members, now_ms());
         let _ = addr;
+        // Members learn the channel and every member's pool log (to check authors).
+        let logs: Vec<Frame> = ro
+            .members
+            .iter()
+            .filter_map(|m| self.store.pool_log(m))
+            .map(|l| Frame::new(frame::OPS_AT).bytes(l))
+            .collect();
         let members = ro.members.clone();
         for m in members {
             for a in self.member_sessions(&m) {
                 let cf = self.conv_frame(&conv, &m);
                 self.send(&a, &cf);
+                for lf in &logs {
+                    self.send(&a, lf);
+                }
             }
         }
         Ok(())

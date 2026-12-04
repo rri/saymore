@@ -115,6 +115,7 @@ pub fn render() -> String {
         Content::Read(vec![[3; 32]]),
         Content::Leave,
         Content::PrivateInvite(vec![1, 2, 3]),
+        Content::Sync(b"{}".to_vec()),
     ];
     for (i, c) in contents.into_iter().enumerate() {
         let mut m = Message {

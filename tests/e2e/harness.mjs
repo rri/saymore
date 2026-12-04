@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Test harness: serves dist/ on localhost (a secure context) and runs real hubs.
+import { spawn, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+
+const ROOT = new URL('../../', import.meta.url).pathname;
+const HUB = process.env.SAYMORE_HUB_BIN ?? join(ROOT, 'target/debug/saymore-hub');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+
+export function serveDist() {
+  const dist = join(ROOT, 'dist');
+  const server = createServer((req, res) => {
+    let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (p.endsWith('/')) p += 'index.html';
+    const file = normalize(join(dist, p));
+    if (!file.startsWith(dist) || !existsSync(file)) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+    res.end(readFileSync(file));
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://localhost:${server.address().port}/`, close: () => server.close() })));
+}
+
+/// A non-loopback IPv4 address of this machine (Firefox won't use loopback candidates).
+export function lanIp() {
+  for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('100.')) return a.address;
+  for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
+  throw new Error('no LAN address');
+}
+
+export async function startHub(appUrl, name = 'hub') {
+  const dir = mkdtempSync(join(tmpdir(), `saymore-${name}-`));
+  const env = { ...process.env, SAYMORE_HUB_DIR: dir };
+  const port = 30000 + Math.floor(Math.random() * 20000);
+  execFileSync(HUB, ['init', '--port', String(port)], { env });
+  execFileSync(HUB, ['set', 'app_url', appUrl], { env });
+  const proc = spawn(HUB, ['run', '--bind', lanIp()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  proc.stdout.on('data', (d) => (log += d));
+  proc.stderr.on('data', (d) => (log += d));
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`hub didn't start: ${log}`)), 10_000);
+    proc.stdout.on('data', () => {
+      if (log.includes('listening')) {
+        clearTimeout(t);
+        resolve();
+      }
+    });
+  });
+  return {
+    dir,
+    port,
+    pair: () => execFileSync(HUB, ['pair'], { env }).toString().match(/(\S+#h=\S+)/)[1],
+    status: () => execFileSync(HUB, ['status'], { env }).toString(),
+    stop: () => proc.kill('SIGTERM'),
+    restart: async () => {
+      proc.kill('SIGTERM');
+      await new Promise((r) => setTimeout(r, 300));
+      return startExisting(dir, env);
+    },
+    log: () => log,
+  };
+}
+
+async function startExisting(dir, env) {
+  const proc = spawn(HUB, ['run', '--bind', lanIp()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((r) => proc.stdout.once('data', r));
+  return { stop: () => proc.kill('SIGTERM') };
+}

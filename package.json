@@ -1,12 +1,20 @@
 {
   "name": "saymore",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "AGPL-3.0-only",
-  "description": "Minimalist peer-to-peer social communication app",
+  "description": "Secure, private, minimal peer-to-peer communication: browser devices and Linux hubs",
   "type": "module",
   "scripts": {
-    "build": "node --no-warnings scripts/build-web.mjs && cargo build --release -p saymore-daemon --offline",
-    "test": "node --no-warnings tests/daemon-smoke.mjs && node --no-warnings tests/security-regression.mjs"
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p web",
+    "test": "node --test tests/unit/*.test.mjs",
+    "e2e": "playwright test -c tests/e2e",
+    "check": "npm run typecheck && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && npm run build && npm test && npm run e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "esbuild": "^0.27.0",
+    "typescript": "^5.9.0"
   }
 }

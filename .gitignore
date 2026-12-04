@@ -1,3 +1,6 @@
 /target/
 /dist/
 node_modules/
+/test-results/
+/tests/e2e/tmp/
+/playwright-report/

@@ -105,6 +105,9 @@ pub enum Content {
     Leave,
     /// A single-use private-chat invite for one channel member (D12).
     PrivateInvite(Vec<u8>),
+    /// Data synced between the devices of one pool (contact and channel names, which stay on
+    /// the receiving side). Only valid in the pool's own conversation, `dm_id(pool, pool)`.
+    Sync(Vec<u8>),
 }
 
 impl Content {
@@ -138,6 +141,9 @@ impl Content {
             Content::PrivateInvite(b) => {
                 w.u8(6).bytes(b);
             }
+            Content::Sync(b) => {
+                w.u8(7).bytes(b);
+            }
         }
     }
     fn read(r: &mut Reader) -> Result<Content, Error> {
@@ -163,6 +169,7 @@ impl Content {
             }
             5 => Content::Leave,
             6 => Content::PrivateInvite(r.bytes_vec()?),
+            7 => Content::Sync(r.bytes_vec()?),
             _ => return Err(Error::BadValue),
         })
     }

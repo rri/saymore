@@ -1,0 +1,14 @@
+{
+  "name": "saymore",
+  "short_name": "saymore",
+  "description": "Private conversations that travel directly between you and the people you talk to.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ebe9e4",
+  "theme_color": "#185adb",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" },
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}
