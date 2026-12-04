@@ -204,14 +204,14 @@ await new Promise((r) => {
 try {
   const ssrfSsh = await (await fetch('http://127.0.0.1:18441/api/local/signal/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Saymore-Local': '1' },
     body: JSON.stringify({ toEndpoint: '127.0.0.1:22', sigType: 'sdp' }),
   })).json();
   check('VULN-04 daemon blocks SSRF to privileged port <1024', ssrfSsh.ok === false);
 
   const ssrfUi = await (await fetch('http://127.0.0.1:18441/api/local/signal/send', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Saymore-Local': '1' },
     body: JSON.stringify({ toEndpoint: '127.0.0.1:18441', sigType: 'sdp' }),
   })).json();
   check('VULN-04 daemon blocks SSRF bounce to its own UI port', ssrfUi.ok === false);

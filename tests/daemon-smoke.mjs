@@ -14,6 +14,8 @@ const PEER_PORT = 17440;
 const STUN_PORT = 13478;
 const UI = `http://127.0.0.1:${UI_PORT}`;
 const PEER = `http://127.0.0.1:${PEER_PORT}`;
+// Same headers the web client sends (web/src/webrtc.ts LOCAL_API_HEADERS); required since VULN-11.
+const LOCAL_HEADERS = { 'Content-Type': 'application/json', 'X-Saymore-Local': '1' };
 
 // Copy ONLY the saymore-daemon binary into an isolated empty directory to prove dist/index.html is baked in!
 const isolatedDir = mkdtempSync(join(tmpdir(), 'saymore-standalone-'));
@@ -85,10 +87,21 @@ try {
 
   const csrf = await fetch(`${UI}/api/local/register`, {
     method: 'POST',
-    headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' },
+    headers: { ...LOCAL_HEADERS, Origin: 'http://evil.example' },
     body: '{"instanceId":"x"}',
   });
   check('rejects cross-origin POST (CSRF guard)', csrf.status === 403, String(csrf.status));
+
+  // VULN-11: state-changing local calls without X-Saymore-Local (e.g. a cross-site
+  // <form enctype="text/plain"> or <script src>) must be refused.
+  const noHeaderPost = await fetch(`${UI}/api/local/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: '{"instanceId":"x"}',
+  });
+  check('rejects local POST without X-Saymore-Local (VULN-11)', noHeaderPost.status === 403, String(noHeaderPost.status));
+  const noHeaderPoll = await fetch(`${UI}/api/local/signal/poll`);
+  check('rejects mailbox poll without X-Saymore-Local (VULN-11)', noHeaderPoll.status === 403, String(noHeaderPoll.status));
 
   const ext = await fetch(`${PEER}/api/local/info`);
   check('local API not exposed on peer port', ext.status === 404, String(ext.status));
@@ -126,7 +139,7 @@ try {
   // 6. Local recipient check (zero third-party relaying)
   await fetch(`${UI}/api/local/register`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: LOCAL_HEADERS,
     body: JSON.stringify({ instanceId: 'inst_local', poolId: 'pool_local' }),
   });
   await fetch(`${PEER}/api/p2p/signal`, {
@@ -137,7 +150,7 @@ try {
     method: 'POST',
     body: JSON.stringify({ fromInstanceId: 'inst_y', targetInstanceId: 'inst_local', sigType: 'sdp' }),
   });
-  const inbox = await (await fetch(`${UI}/api/local/signal/poll`)).json();
+  const inbox = await (await fetch(`${UI}/api/local/signal/poll`, { headers: LOCAL_HEADERS })).json();
   check(
     'queues only signals addressed to local instance',
     inbox.length === 1 && inbox[0].fromInstanceId === 'inst_y',
@@ -147,17 +160,17 @@ try {
   // 6b. Multi-window local mailboxes (Ramnath + Anu on same localhost:7441 UI server)
   await fetch(`${UI}/api/local/register`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: LOCAL_HEADERS,
     body: JSON.stringify({ instanceId: 'inst_ramnath', poolId: 'pool_ramnath' }),
   });
   await fetch(`${UI}/api/local/register`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: LOCAL_HEADERS,
     body: JSON.stringify({ instanceId: 'inst_anu', poolId: 'pool_anu' }),
   });
   await fetch(`${UI}/api/local/signal/send`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: LOCAL_HEADERS,
     body: JSON.stringify({
       envId: 'env_a2r',
       fromInstanceId: 'inst_anu',
@@ -166,8 +179,8 @@ try {
       sigType: 'sdp',
     }),
   });
-  const anuPoll = await (await fetch(`${UI}/api/local/signal/poll?instanceId=inst_anu`)).json();
-  const ramPoll = await (await fetch(`${UI}/api/local/signal/poll?instanceId=inst_ramnath`)).json();
+  const anuPoll = await (await fetch(`${UI}/api/local/signal/poll?instanceId=inst_anu`, { headers: LOCAL_HEADERS })).json();
+  const ramPoll = await (await fetch(`${UI}/api/local/signal/poll?instanceId=inst_ramnath`, { headers: LOCAL_HEADERS })).json();
   check(
     'multi-window local mailboxes isolate Anu and Ramnath queues without clobbering',
     anuPoll.length === 0 && ramPoll.length === 1 && ramPoll[0].fromInstanceId === 'inst_anu'
