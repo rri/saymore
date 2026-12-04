@@ -1,6 +1,6 @@
 # saymore — Design (hub model)
 
-Status: **design agreed, 2026-12-04; all decisions D1–D30 made.** This replaces every earlier version of this document. Items marked **Dn** are decisions (§15). Items marked **Sn** are technical facts still to be confirmed by a spike (§13).
+Status: **design agreed and implemented, 2026-12-04; all decisions D1–D30 made (see §16 for status and departures).** This replaces every earlier version of this document. Items marked **Dn** are decisions (§15). Items marked **Sn** are technical facts still to be confirmed by a spike (§13).
 
 Decided:
 - License: AGPL-3.0-only. Rust for the protocol core and the hub, BLAKE3 in WASM.
@@ -329,3 +329,51 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D28 | Hub packaging | A tarball with the binary, systemd unit and install script; `.deb`/`.rpm` later | **decided** |
 | D29 | Hub updates | `saymore-hub update` on demand, verified against the signed manifest; no automatic updates | **decided: automatic, verified** (a systemd timer) |
 | D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** |
+
+## 16. Implementation status (2026-12-04)
+
+Every phase has been implemented once, end to end; this section records what exists, where the
+implementation departs from the plan, and what still needs review or real-world testing.
+
+**Built and tested** (Rust tests, golden vectors shared with the web app, and browser tests in
+Chromium, Firefox and WebKit against a real hub):
+hub pairing; contact invites (single-use) and the reply flow for an inviter without a hub;
+device linking with the mandatory recovery code; suspension (immediate) and the
+contest/dispute/resolve path in the core; messages with signed delivery receipts and opt-in read
+receipts; channels with fixed rosters, leaving, and private-chat invites bound to one member;
+attachments up to the hub's limit, checked against BLAKE3; direct 1:1 calls (STUN answered by
+the hub) with fallback to the hub's SFU, and channel calls through the SFU; replication of
+conversations across participant hubs; tickets that survive a hub restart; the service worker
+that installs only signed releases and works offline; the static Linux hub, systemd units,
+installer and verified daily updates; CI and the saymore.fyi deployment.
+
+**Spikes:** S1 passed for Chromium, Firefox and WebKit (Firefox needs a non-loopback address, so
+hubs never announce loopback). S2 (many devices on one port, restarts) passed in the browser
+tests. S8: the static x86-64 hub is 5.3 MB; str0m's pure-Rust DTLS still pulls in `aws-lc` for
+certificate generation, which builds in Alpine. Still open, needing real devices or networks:
+S3 (router port mapping), S5 (iOS installed-app behaviour), S7 on Safari, S9 (passkey PRF on
+iOS).
+
+**Departures from the plan, for review:**
+
+1. **D30 is not implemented.** A TURN-style relay needs a separate relayed port per allocation,
+   which conflicts with the hub's single sticky port. When a direct 1:1 path fails, calls fall
+   back to the SFU (the hub sees the media, as it sees messages). Options: give up D30, or allow
+   a small extra port range for relaying.
+2. **D21 adaptive cap** uses the configured `upload_mbps` (default 20 Mbit/s → 4 people), not a
+   measurement of the hub's upload.
+3. **D8 replication** is carried by devices: each device hands messages to the conversation's
+   other participant hubs. Hubs don't connect to each other directly, so a hub only catches up
+   when some participant device is online with both. Attachments are uploaded to every
+   participant hub online at send time and fetched from whichever has them.
+4. **D19 release key:** CI signs the release manifest on every deploy, so the release key is a
+   GitHub secret rather than an offline key.
+5. **Own-device name sync:** contact and channel names (still receiver-side) sync between a pool's
+   own devices through a `Sync` message kind in the pool's own conversation, carried only by its
+   own hubs. Not in the original plan.
+6. **D13 remote wipe** happens on *removal*; a *suspended* device keeps its data so its owner can
+   contest, but shows only the contest banner.
+7. **Hub settings** are changed with `saymore-hub set` on the machine; the app shows hub status and
+   sets retention through `ADMIN`.
+8. The prototype's `DESIGN_DECISIONS.md` and `SECURITY_AUDIT.md` were removed (they described the
+   prototype); SPECIFICATION and THREAT_MODEL were rewritten for this design.

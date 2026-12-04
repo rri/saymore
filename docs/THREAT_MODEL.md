@@ -1,92 +1,69 @@
-# saymore — Architecture-Driven Threat Model
+# saymore threat model
 
-This threat model analyzes the security posture, trust boundaries, cryptographic assets, adversary capabilities, attack surfaces, and defense-in-depth mitigations of `saymore` (`saymore-core`, `saymore-wasm`, `saymore-daemon`, and `saymore-web`).
+What saymore protects, from whom, and where its limits are. Decisions referenced as Dn are in
+[PLAN.md](PLAN.md) §15.
 
----
+## Assets
 
-## 1. Architecture & Data-Flow Overview
+1. Message, attachment and call content.
+2. Who talks to whom, and when (metadata).
+3. Identity: a pool's keys, and who may change them.
+4. The code people run.
 
-```mermaid
-flowchart TB
-  subgraph TrustedLocal["Trust Zone A: Local User Device & Secure Context"]
-    UI["Browser Widget UI\n(http://127.0.0.1:7441)\nDOM + IndexedDB"]
-    WASM["Embedded saymore-wasm\n(72 KiB Isolated Scratch)\nEd25519 / X25519 / ChaCha20-Poly1305 / BLAKE3"]
-    DaemonUI["saymore-daemon Local Control\n(127.0.0.1:7441)\nHost + Origin + Sec-Fetch-Site + X-Saymore-Local"]
-    UI <--> WASM
-    UI <-->|"X-Saymore-Local: 1 + mailboxSecret"| DaemonUI
-  end
+## Parties and what each learns
 
-  subgraph UntrustedBrowser["Trust Zone B: Co-Resident Browser Tabs"]
-    EvilSite["Arbitrary External Webpage\n(https://evil.example)"]
-  end
+| Party | Learns | Can't |
+|---|---|---|
+| saymore.fyi (or a mirror) | IPs that load the app or download a hub | See links (fragments aren't sent), conversations, or who talks to whom |
+| A participant's hub (its owner) | Content of the conversations it carries, participants' device IPs and timing | Forge messages (authors sign), add keys to another pool, serve conversations its pool isn't in |
+| Another participant | Your device's IP (direct calls, and their hub sees your devices) | Read conversations they aren't in |
+| Side channel (email, messenger) | That an invite or reply was sent, the hub addresses in it; it can use an invite first | Forge an invite (signed) or a reply (MAC with the invite secret) |
+| Network observer | That a device talks to a hub's IP and port, traffic volume and timing | Read content (DTLS end to end between participants' instances) |
+| A VPS provider hosting a hub | Everything on that machine | — (the owner chose to trust it with their own hub) |
 
-  subgraph UntrustedNetwork["Trust Zone C: Untrusted Internet / LAN / NAT"]
-    DaemonPeer["saymore-daemon Peer HTTP\n(0.0.0.0:7440)\nBundle + Gossip + 1-Hop Signal + Guest Mailboxes"]
-    DaemonUDP["saymore-daemon Peer UDP\n(0.0.0.0:3478)\nRFC 5389 STUN + Hole-Punch + SAYMORE_SIG"]
-    RemotePeer["Remote Peer Instance\n(Honest, Curious, or Malicious)"]
-    GuestTab["Peer-Link Visitor Browser\n(http://<peer>:7440/#...)"]
-  end
+## Protections
 
-  EvilSite -.->|"Blocked by Host/Origin/Sec-Fetch-Site/Preflight"| DaemonUI
-  DaemonUI <-->|"Shared Mutex (Bounded Mailboxes)"| DaemonPeer
-  DaemonUI <--> DaemonUDP
-  DaemonPeer <-->|"1-Hop Direct HTTP Signaling & Gossip"| RemotePeer
-  DaemonUDP <-->|"STUN / Hole-Punch / 1-Hop UDP"| RemotePeer
-  GuestTab <-->|"BLAKE3(mailboxSecret) Poll"| DaemonPeer
-  UI <-->|"E2EE CHAT_SEALED + AEAD BLOB_CHUNK\n(WebRTC DTLS/SCTP or 1-Hop Direct)"| RemotePeer
-```
+- **Transport:** every hop is WebRTC DTLS between two participants' instances. Each side signs both
+  DTLS fingerprints at the start of the session (attestation), so a man in the middle of the
+  connection setup can't substitute a certificate. There is no app-layer encryption (decided):
+  content is readable by the participant hubs that store it.
+- **Integrity:** every message, roster, pool operation, invite and reply is Ed25519-signed and
+  verified with strict verification in the same Rust code on devices (WASM) and hubs.
+- **The hub rule (D1):** devices connect only to hubs of participant pools; hubs serve only their
+  own pool's conversations to their participants.
+- **Device keys:** non-extractable WebCrypto keys, stored wrapped under an app-lock key (passkey
+  via WebAuthn PRF, or a PIN through PBKDF2-SHA256 with 600,000 rounds). A stolen, locked device
+  can't sign.
+- **Lost devices (D13):** any one device suspends another at once (hubs stop serving it; it stops
+  voting); after 7 days it's removed and wipes itself if it connects again. A contested suspension
+  is settled only by the offline recovery code (D14).
+- **Hubs never vote (D5):** a compromised hub can't change who belongs to the pool.
+- **Invites** are single-use (D9) and expire; private-chat invites are bound to one pool (D12), so
+  the hub relaying them can't redeem them.
+- **Code:** releases are reproducible from the repository; the service worker installs only files
+  matching a manifest signed by the release key, and asks before activating an update; hubs
+  install only signed binaries.
+- **Hub host:** a hardened systemd sandbox, a single UDP port, no HTTP listener, no shell-outs except
+  `curl` in the updater.
 
----
+## Known limits
 
-## 2. Protected Assets
-
-| Asset ID | Asset | Security Property | Storage / Lifetime |
-| :--- | :--- | :--- | :--- |
-| **A-01** | **Instance Private Keys** (`ed25519SeedHex`, `x25519SecHex`, `pendingRotationKeyring`) | Confidentiality, Integrity | `IndexedDB` (`saymore_store_v1_<profile>`); copied transiently into WASM scratch and zeroized immediately after each operation |
-| **A-02** | **Identity Pool Equivalence Class** (`PoolManifest`, `activeKeys`, `epoch`, `retiringKeys`, `forgottenKeyIds`) | Authenticity, Monotonicity, Quorum Integrity, 1-Hour Key Forgetting | Signed with `Ed25519` over length-prefixed canonical preimages; persisted in `IndexedDB` |
-| **A-03** | **Direct & Channel Messages + Media Attachments** (`Message`, `MediaAttachment`, `channelKeyHex`, `mediaKeyHex`) | End-to-End Confidentiality, Sender Authenticity, Tamper Detection | Sealed with `ChaCha20-Poly1305` (random 96-bit nonce, context-bound AAD) + `Ed25519` inner signature + `BLAKE3` whole-blob verification |
-| **A-04** | **Out-of-Band Capability Secrets** (`link-pool` single-use `tok`, channel invite `invitePrivHex`) | Single-Use Non-Replayability, Expiration Enforcement, Zero Secret Wire Exposure | Held in URL `#fragment` (never sent in HTTP request path) and local state; redeemed via cryptographic proof or single-use token consumption |
-| **A-05** | **Local Petnames & Contact Graph** (`localPetnames`, thread membership) | Local Privacy, Anti-Spoofing | Stored locally (shared only across linked sibling devices in the same Identity Pool; never broadcast globally) |
-| **A-06** | **Local Daemon Control Plane & Host Network** (`127.0.0.1:7441`, OS sockets/threads) | Isolation from Web Attackers, SSRF Prevention, Resource Boundedness | Loopback-bound listener with header authentication, concurrency caps, and port/address allowlists |
-
----
-
-## 3. Trust Boundaries & Adversary Model
-
-1. **TB-1 — Co-Resident Malicious Websites vs. Local Loopback Daemon (`127.0.0.1:7441`)**:
-   - **Adversary**: A user running `saymore-daemon` visits `https://evil.example` in the same browser. `evil.example` attempts DNS rebinding, cross-site `<form enctype="text/plain">` POSTs with suppressed `Origin`, or `<script>`/`<img>` GET requests to drain signaling queues or trigger SSRF.
-2. **TB-2 — Network / LAN / Malicious Peer vs. External Daemon Ports (`:7440` TCP, `:3478` UDP)**:
-   - **Adversary**: Active MITM or malicious mesh peer sending malformed HTTP headers/bodies, JSON key-shadowing payloads, SSRF gossip endpoints (`127.0.0.1:22`, `127.0.0.1:7441`), connection floods, guest mailbox hijacking attempts, or spoofed STUN packets.
-3. **TB-3 — Connected Mesh Peer vs. Cryptographic State Machine (`webrtc.ts` / `state.ts` / `saymore-wasm`)**:
-   - **Adversary**: Authenticated or unauthenticated remote peer sending forged `PoolManifest`s, quorum-downgrade attacks, malleable `Ed25519` signatures ($S \ge \ell$), delimiter-colliding preimages, unsolicited `POOL_LINK_COMMIT` or `CHAN_ADMIT` packets, replayed/revoked channel invites, retired-key messages after the 1-hour grace window, or oversized/stalled `BLOB_CHUNK` streams.
-4. **TB-4 — Compromised / Lost Device Key Within a Multi-Device Identity Pool**:
-   - **Adversary**: Attacker obtains one device from an $N$-device pool ($N \ge 3 \implies Q = \min(\lfloor N/2 \rfloor + 1, 3)$) and attempts to unilaterally evict honest keys, or continues signing messages with a pruned key more than `1 hour` (`3,600,000 ms`) after removal.
-5. **TB-5 — Peer-Hosted Link Distribution Host vs. Guest Visitor Browser (`http://<peer>:7440/#...`)**:
-   - **Adversary**: A curious peer serving the app bundle observes HTTP `/api/p2p/*` signaling envelopes. Note: URL `#fragment` secrets (`tok`, `sec`) are never sent in HTTP `GET /` requests, and all chat/media payloads (`CHAT_SEALED` + `BLOB_CHUNK`) are end-to-end encrypted in WASM, though a malicious peer serving modified HTML to a guest without a local daemon could alter client JS (mitigated when local daemon handoff to `127.0.0.1:7441` occurs or via `X-Bundle-Blake3` verification).
-
----
-
-## 4. STRIDE Threat Matrix & Verified Controls
-
-| Threat ID | STRIDE | Boundary | Threat Description | Implemented Mitigation & Code Reference |
-| :--- | :--- | :--- | :--- | :--- |
-| **T-01** | Spoofing / Elevation | TB-1 | Cross-origin webpage submits `<form method="POST" enctype="text/plain">` (empty `Origin`) or `<script src=".../poll">` to hijack or drain local daemon state | `validate_local_request` in `crates/saymore-daemon/src/main.rs` enforces `Host`, `Origin`, `Sec-Fetch-Site` (`same-origin`/`none`), and requires custom header `X-Saymore-Local: 1` (forcing CORS preflight rejection) plus `BLAKE3(mailboxSecret)` mailbox auth (**VULN-11**). |
-| **T-02** | Spoofing | TB-1 | DNS rebinding (`evil.example` resolving to `127.0.0.1`) reads `/api/local/info` or sends signals | `validate_local_request` strictly rejects any `Host` header other than `127.0.0.1:<ui_port>` or `localhost:<ui_port>`. |
-| **T-03** | Tampering / Elevation | TB-2 | Malicious peer embeds nested `"targetInstanceId"` or `"toEndpoint"` inside SDP/ICE JSON strings to confuse routing | `extract_json_str` in `crates/saymore-daemon/src/main.rs` uses a quote-, escape-, and brace-depth-aware scanner matching strictly at top-level `depth == 1` (**VULN-15**). |
-| **T-04** | Elevation (SSRF) | TB-2 | Gossip or signal endpoint points to privileged ports (`< 1024`), local UI port, or loopback from remote IP | `is_valid_peer_port` blocks ports `< 1024` and `ui_port`; `upsert_peer` rejects loopback endpoints from non-loopback peers (**VULN-04**). |
-| **T-05** | Denial of Service | TB-1, TB-2 | Connection flood, slowloris headers, oversized bodies, or mailbox spam exhausts memory or OS threads | `MAX_CONCURRENT_CONNS = 64` (`AtomicUsize`) on both `peer_listener` and `ui_listener`; `4s` read timeout; `8 KiB` header & `64 KiB` body caps; bounded `MAX_GUEST_MAILBOXES = 64` & `120s` TTL (**VULN-04**, **VULN-15**). |
-| **T-06** | Spoofing | TB-2 | Attacker polls or overwrites another browser's local or guest signaling mailbox | Both `GuestMailbox` and `LocalMailbox` bind `instanceId` to `BLAKE3(mailboxSecret)` verified via `constant_time_eq_32` (**VULN-11**). |
-| **T-07** | Spoofing / Tampering | TB-3 | Attacker sends unsolicited `POOL_LINK_REQ`, `POOL_LINK_COMMIT`, or `CHAN_ADMIT` to hijack pool or active UI screen | Single-use 15-min `issuedPoolLinkTokens`, `pendingOutboundPoolLinkTarget` pinning (**VULN-01**), and `consumePendingChannelRedeem` + member manifest verification (**VULN-12**). |
-| **T-08** | Elevation | TB-3, TB-4 | Compromised single key in a $\ge 2$-key pool spoofs `mergedFrom` to bypass `min(majority, 3)` quorum and prune honest keys | `applyIncomingPoolManifest` in `web/src/state.ts` grants `reqQ = 1` *only* when 100% of existing active keys are retained; any key omission requires full `wasmQuorumRequired`, genesis `BLAKE3(keyId) == poolId`, and new-key proof-of-possession (**VULN-02**). |
-| **T-09** | Repudiation / Tampering | TB-3 | Preimage field collision via `\|` injection or non-canonical Ed25519 signature malleability ($S \ge \ell$) | Length-prefixed framing `lp(s)` in `canonicalManifestPreimage` & `canonicalMessagePreimage` (**VULN-03**); strict RFC 8032 $S < \ell$ & canonical point checks in `crates/saymore-core/src/curve.rs`. |
-| **T-10** | Repudiation / Spoofing | TB-4 | Revoked/rotated device key signs messages after the 1-hour grace window (including when recipient tab was background-throttled) | `wasmIsKeyAccepted` rejects signatures at $\Delta t \ge 3,600,000\text{ ms}$; `tickClock()` anchors to monotonic wall-clock `Date.now()` so background-tab timer throttling cannot extend the 1-hour window (**VULN-18**). |
-| **T-11** | Information Disclosure | TB-3, TB-5 | Plaintext message or media attachment leaked over fallback signaling, guest mailbox, or WASM linear memory | `CHAT_SEALED` uses `ChaCha20-Poly1305` under domain-separated `X25519` ECDH; every `BLOB_CHUNK` is encrypted with per-attachment 256-bit `ChaCha20-Poly1305` (`saymore-chunk:<blobId>:<idx>`) before `BLAKE3` verification (**VULN-22**); WASM scratch memory is unconditionally zeroized in `finally` blocks (**VULN-07**). |
-| **T-12** | Tampering / XSS | TB-3 | Malicious peer injects HTML/JS in text, petnames, channel names, or `javascript:`/`http:` URLs in `attachment.url` | Strict `esc()` HTML escaping across all templates, `Content-Security-Policy` (`default-src 'self'`), network `attachment.url` stripping, and `isSafeMediaUrl` scheme allowlist (**VULN-05**). |
-| **T-13** | Tampering | TB-3 | Peer replays a used channel invite, rolls back a revoked invite via `CHAN_SYNC`, or truncates long QR URIs | Invite redemption signs `newcomerPoolId` without exposing `invitePrivHex`; `CHAN_SYNC` enforces irreversible terminal invite states (**VULN-05**); `qr.ts` supports ISO/IEC 18004 up to Version 14-L (`458 bytes`) with explicit bounds checking (**VULN-10**). |
-
----
-
-## 5. Residual Risks & Explicit Design Trade-Offs
-
-1. **Zero-Download Guest Link Trust-On-First-Use (TOFU)**: When a user without a local `saymore-daemon` opens `http://<peer>:7440/#...` directly in a browser, that serving peer delivers the HTML/JS bundle. Users desiring local root-of-trust run the standalone `saymore-daemon` binary (`127.0.0.1:7441`), to which any clicked peer link automatically hands off within `250 ms` without exposing URL `#fragment` secrets over HTTP.
-2. **Traffic Analysis on 1-Hop Direct Connections**: Because `saymore` deliberately eschews onion routing and third-party relays in favor of low-latency 1-hop P2P WebRTC/UDP/HTTP connections, two communicating peers naturally observe each other's IP/STUN reflexive endpoints, while third-party gossip peers see only active endpoint metadata (`PeerRecord`) and never message traffic.
+- **Service worker trust:** the browser fetches the service worker script itself from the server.
+  A compromised saymore.fyi could eventually replace it and ship code that bypasses the signature
+  check. Mirrors and reproducible builds make this detectable, not impossible.
+- **Release key in CI:** automatic deploys sign the manifest in CI, so the release key is a CI
+  secret, not an offline key (review item).
+- **Self-asserted timestamps:** a suspended device that contests can put any time inside the
+  window on its contest, even after the window passed, if no later operation was signed.
+- **Fork choice** is an interim deterministic rule (longest log, then lowest hash), not an
+  activity-based one; two quorums of a large pool could diverge.
+- **IP exposure:** direct calls show each device's IP to the other; hubs see their participants'
+  IPs. There is no anonymity layer.
+- **Content at rest** on hubs and devices is protected only by the host (full-disk encryption
+  recommended); there is no forward secrecy for stored history.
+- **Availability:** a conversation is offline when none of its participants' hubs is online;
+  two people without hubs can't talk at all (accepted).
+- **Abuse:** anyone holding a valid ticket can open sessions at a hub until attestation fails; hubs
+  cap sessions (512 by default) but have no rate limiting yet.
+- **iOS:** behaviour of installed web apps in the background, and passkey PRF support there, still
+  needs testing on real devices (spikes S5, S9).
