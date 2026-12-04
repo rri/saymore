@@ -1,0 +1,331 @@
+# saymore — Design (hub model)
+
+Status: **design agreed, 2026-12-04; all decisions D1–D30 made.** This replaces every earlier version of this document. Items marked **Dn** are decisions (§15). Items marked **Sn** are technical facts still to be confirmed by a spike (§13).
+
+Decided:
+- License: AGPL-3.0-only. Rust for the protocol core and the hub, BLAKE3 in WASM.
+- No app-layer encryption. Content is protected by WebRTC DTLS, with DTLS fingerprints signed by instance keys.
+- **Device instances run in the browser**, as a PWA served from `https://saymore.fyi`, the same on phones and desktops. There are no native mobile or desktop apps.
+- **Hubs are a native static daemon** (`saymore-hub`) for **Linux only** (D3), on x86-64 and ARM64, built against musl and packaged as a systemd service. Hub-specific behaviour lives only in the hub. Everything else in the user experience is identical.
+- Identity semantics are unchanged: instances are replaceable but not ephemeral, the identity pool is the persistent entity, and keys rotate underneath it.
+- **The hub rule** (§6). Every conversation needs at least one hub belonging to a participant's pool. Nobody else's infrastructure is ever on the path.
+- Its consequences are accepted:
+  - two people without a hub cannot talk;
+  - a conversation is offline when none of its participants' hubs is online.
+- **D1: the rule is strict.** There are no hub-less exceptions, not even in person, and not for syncing your own devices.
+- **D2: content goes through the hub, or directly when possible.** The baseline is through a participant hub. Devices switch to a direct path when one is possible without any third party.
+- D3–D30: see §15. All are decided.
+
+---
+
+## 1. What we are building
+
+A secure, private, minimal peer-to-peer app for text, images, audio and video, both real-time and asynchronous.
+
+1. I send someone an **invite link** through any other channel: email, another messenger, a QR code.
+2. They open it at `https://saymore.fyi` (or any mirror). The app installs on their phone or computer, creates their own identity and connects straight to my hub. We are now contacts on both sides.
+3. Each person can link more devices into their **identity pool**, and can run a **hub**: a small always-on daemon on a home server, a spare computer or a rented VPS. The hub makes them reachable, holds messages while their devices are offline, and carries their conversations.
+4. Contact information is entirely on the receiving side. Each person sees an identity (a sigil) and the name *they* chose for it.
+
+## 2. Principles
+
+- **P1. saymore.fyi only distributes.** It serves the web app and the hub binaries as static files, and knows nothing about who talks to whom. It never receives link fragments, connection data or messages. Any domain serving the same signed bundle works the same, and no domain is critical once the app is installed.
+- **P2. Only participants carry a conversation.** All communication is peer-to-peer and end-to-end encrypted. Packets travel only between devices and hubs belonging to the conversation's participants. There are no third-party relays, STUN, TURN, DHT or DNS.
+- **P3. The side channel carries the bootstrap.** Invites, plus replies when the invitee is the only one with a hub (§9), travel through channels people already use.
+- **P4. Nothing stays fresh.** Instances, addresses and keys are transient. The pool is the durable thing, kept alive by key rotation and by removing lost devices (§5).
+- **P5. Limits are visible.** Browser limits (no background activity on phones, no notifications, the hub being offline) are shown honestly in the UI.
+- **P6. Small and self-contained.** Minimal dependencies, a small web bundle, a single static hub binary, and an auditable core.
+
+## 3. Platform facts this design rests on
+
+| # | Fact | Consequence |
+|---|---|---|
+| F1 | `https://saymore.fyi` is a secure context everywhere. | Camera and microphone, WebCrypto (Ed25519), persistent storage, service workers, the Clipboard API and Web Share all work on every device. |
+| F2 | A browser can't listen for incoming connections, but it **can open a WebRTC connection to a server it knows**, using only the server's address, ICE credentials and certificate fingerprint. The browser builds the server's side of the connection setup itself, with no signaling (libp2p's "WebRTC-direct" does this, S1). | A device needs only a **ticket** to reach a hub. Browser-to-browser connections still need signaling, and the hub provides it. |
+| F3 | A native WebRTC stack can run as a lightweight ICE server (ICE-lite) and serve many connections on **one UDP port**, telling them apart by ICE username. It can accept any client certificate and check who the client is after the handshake. | The hub has a single sticky port, and devices it has never seen can connect, so invites only need to travel one way. |
+| F4 | A native process can talk to the home router directly (PCP, NAT-PMP, UPnP-IGD), learn its own public IPv4 address, map a port and open IPv6 pinholes. | Hubs become reachable automatically on many routers (S3). Elsewhere, setup prints router instructions. |
+| F5 | Home routers and mobile carriers drop unsolicited inbound packets. Outbound connections are let through and replies come back. | Browser devices always connect *out* to a hub. A hub must be reachable inbound: a mapped port, public IPv6, or a VPS. |
+| F6 | iOS suspends web apps in the background. Home-screen web apps keep storage separate from Safari's, and Safari tabs lose their storage after 7 days without use. | On iOS the app must be added to the Home Screen before an identity is created (D15). Links opened in Safari need a paste step into the installed app. |
+| F7 | Web Push needs Apple's, Google's or Mozilla's push servers. | There are no push notifications. Notifications only happen while the app is open. |
+
+## 4. Architecture
+
+```
+                 https://saymore.fyi  (static: web app, hub binaries, signed releases — never on the path)
+                        │                                   │
+                        ▼                                   ▼
+  Alice's pool                                         Bob's pool
+  ┌────────────────────────────────────┐               ┌──────────────────┐
+  │ saymore-hub (daemon, systemd)         │◀──── DTLS ────│ Phone PWA        │
+  │  UDP :sticky port, ICE-lite, SFU   │◀──── DTLS ────│ Laptop PWA       │
+  │  store-and-forward, STUN for own   │               └──────────────────┘
+  │  participants                      │
+  │ Phone PWA ──── DTLS ──▶ hub        │   Side channel: invite → (reply ← only if
+  │ Laptop PWA ─── DTLS ──▶ hub        │   the invitee alone has a hub)
+  └────────────────────────────────────┘
+```
+
+The components:
+- **Device instance:** the PWA on one device and origin. It holds one key in its pool, which it keeps as a non-extractable WebCrypto key.
+- **Hub instance:** `saymore-hub` on an always-on Linux machine. It holds one key in its pool, stored in a file only the service can read (mode 0600). It is reachable on a sticky UDP port.
+- **Pool:** the identity. It holds a quorum-signed manifest of its instances' keys, which never expire. A hub's key also carries a signed hub record.
+- **Conversation:** a 1:1 thread or a channel. It is served by the hubs of its participants' pools, and only those.
+
+## 5. Identity
+
+Unchanged in substance from the prototype. The details now live in the Rust core, which is shared by the WASM build and the hub.
+- **Pool ID** = BLAKE3(genesis key). Manifests are epoch-numbered and quorum-signed. Quorum is `min(floor(N/2)+1, 3)` over **voting keys that are not suspended**. Proof of possession is required for added keys. Fork choice: the most active key wins. Retired keys get a 1-hour grace window, then are forgotten.
+- **Keys never expire (D13).** Lost or stolen devices are handled by three mechanisms instead:
+  - **App lock.** A device's signing key can only be used after unlocking with a passkey (WebAuthn PRF unwraps the key) or a PIN. A stolen device is inert, and the key is non-extractable.
+  - **Suspend from any one device.** Any unlocked device of the pool can, on its own, sign a suspension of another key. It takes effect at once: hubs stop serving that key, and it stops counting toward quorum, so a two-device pool can still act. After a **7-day contest window** the suspension becomes a removal. If the suspended key signs an objection within the window, the pool is **in dispute**: neither side's suspensions take effect until the **recovery key** signs a resolution.
+  - **Remote wipe.** A suspended or removed device that connects to any of the pool's hubs receives a signed order to erase its local data.
+- **Hub records.** A hub key also carries a signed **hub record**: its addresses (IPv4, IPv6, LAN), sticky UDP port and DTLS certificate fingerprint. Every participant checks hubs against it (§6.5). Hub keys are **restricted** (D5): they serve conversations and update their own hub record, but never vote and are not counted in quorum. Any device can suspend a hub, and quorum removes it.
+- **Manifest chain sync.** A contact that was away fetches the chain of quorum-signed transitions since its last verified manifest, and checks each step.
+- **Recovery key (D14).** An offline key, shown once as words or a QR code and never stored on a device. It is used **only** to settle disputes, never as a normal vote. It is **mandatory before a second voting device can be linked**; a single-device pool can't have disputes.
+
+## 6. Hubs
+
+### 6.1 The rule
+A conversation may use a hub only if that hub's key is in the current manifest of a pool that participates in the conversation.
+- For 1:1 between Alice and Bob: Alice's hubs or Bob's hubs.
+- For a channel: the hubs of any member's pool, according to the current signed roster (§8.2).
+
+A device never sends anything for a conversation to any other hub, and a hub refuses traffic for any conversation its pool isn't in. Both sides enforce the rule.
+
+### 6.2 The daemon
+- **`saymore-hub`** is a single static Rust binary.
+  - Targets: Linux x86-64 and ARM64 only (D3), built against musl, so it has no dependencies. Users of macOS or BSD run their hub on a Pi or a VPS.
+  - It ships with a hardened systemd unit (a `StateDirectory` for its data, sandboxing options, restart on failure).
+  - Packaging (D28): a signed tarball with the binary, a hardened systemd unit and an install script.
+  - Updates (D29): **automatic**. A systemd timer checks daily and installs only releases verified against the signed release manifest (D19).
+- **WebRTC stack:** D22 (recommended: `str0m`, a Rust WebRTC library that does no I/O of its own, is SFU-oriented, and supports ICE-lite). It handles data channels and forwards media without re-encoding it.
+- **Storage:** D27 (recommended: SQLite, statically linked) for messages, receipts, rosters and manifests. Attachments are kept as files named by their BLAKE3 hash.
+- **No web UI and no HTTP listener.** Setup is a few CLI commands. Day-to-day management happens in the normal app, from any of the owner's devices, over an attested connection.
+
+### 6.3 Address and sticky port
+- `saymore-hub init` creates the hub key and DTLS certificate and picks a UDP port (random high port, or `--port`). All three are saved and **reused on every restart.**
+- Reachability, in order:
+  1. a public IPv6 address, opening a pinhole through PCP where the router supports it;
+  2. an IPv4 port mapping through PCP, NAT-PMP or UPnP-IGD, renewed periodically;
+  3. a manual mapping, with router instructions printed;
+  4. a publicly addressed host such as a VPS.
+
+  The public IPv4 address comes from the router's own answer to the mapping request. No STUN.
+- A hub is confirmed reachable only after a device on another network has connected. Its status shows when that last happened.
+- **If the port becomes unavailable** (bind fails, or the mapping is refused for good), the hub stops and asks for `saymore-hub init --new`. That creates a **new hub**: new key, new port, new hub record. The pool's devices suspend and then remove the old hub record. Devices that are connected pick up the new tickets; offline contacts with no other ticket need a fresh invite.
+- If only the IP address changes, with the same key and port, the hub publishes an updated record to every device it can reach. Devices also remember every address they have seen and try each one.
+
+### 6.4 Tickets and connecting
+- A **ticket** contains:
+  - the hub's addresses;
+  - the sticky port;
+  - the DTLS fingerprint;
+  - ICE credentials;
+  - an access secret: the invite secret for a new contact, or the per-pool secret for known devices.
+- The browser builds the hub's side of the connection setup from the ticket and connects, with no signaling (F2, S1). The hub accepts any DTLS client.
+- **The first message on the data channel is an attestation:**
+  - the device signs both DTLS fingerprints, nonces and a timestamp with its instance key, and attaches its pool manifest;
+  - the hub checks it against its participant pools, or against an unused invite secret;
+  - if the check fails, the hub closes the connection.
+
+### 6.5 What a hub does
+For the conversations its pool is in, a hub:
+- **Stores and forwards** messages and attachments, keeping the full history of its pool's conversations. Each hub sets its own retention, and the default is no expiry (D7).
+- **Fans out channel messages** to members' devices that are connected to it.
+- **Forwards call media** as an SFU, for participants connected to it.
+- **Syncs** with the other participant hubs of the same conversation (D8).
+- **Signals and reflects for direct paths (D2).** It answers address-discovery (STUN) requests from its participants' devices on its port, and passes along connection setup between them, so two devices can try a direct connection. When a direct path fails, it relays their already-encrypted traffic, as a TURN-style relay for its own participants only (D30). The DTLS session stays end-to-end between the devices.
+- **Enforces the rule:** it accepts and forwards only for conversations its pool is in, and only to and from their participants.
+
+## 7. Transport and security
+
+- **Attested DTLS:**
+  - **Device → hub:** the device checks the hub's fingerprint against the ticket, and the hub record against the pool manifest. The hub checks the device's in-band attestation (§6.4).
+  - **Device → device** (direct path): connection setup goes through a participant hub. Each side signs its fingerprint, bound to both instance IDs, nonces and a timestamp.
+- **Signed messages.** Every message is signed by its author's instance key, so integrity holds end to end even when a hub forwards it.
+- **Confidentiality.**
+  - Every hop is DTLS between two participants' instances.
+  - A hub can read the content it stores and forwards. That is acceptable because it belongs to a participant.
+  - Content at rest on a hub is protected by the host's security: full-disk encryption is recommended, and the systemd sandbox limits access.
+- **What each party learns:**
+
+  | Party | Learns |
+  |---|---|
+  | saymore.fyi | IPs that download the app or a hub binary; nothing about conversations |
+  | Hub owner | Participants' device IPs and timing, and content (they are a participant) |
+  | Side-channel provider | That an invite was sent, and the hub address in it |
+  | Network observers | That a device talks to a hub's IP and port |
+  | VPS provider (if the hub runs on one) | Everything on that machine: content at rest, IPs and timing. The owner chose to trust this host for their own hub. |
+
+- **Keys.**
+  - On devices: non-extractable WebCrypto Ed25519 keys for signing; `ed25519-dalek` `verify_strict` in WASM for verification (D17).
+  - On the hub: `ed25519-dalek` natively, using the same core code.
+  - BLAKE3 everywhere for IDs, content addressing and verified streaming.
+
+## 8. Conversations
+
+### 8.1 1:1
+- The participants are two pools, served by either pool's hubs.
+- Message status: *Sending* → *On hub* (stored on a participant hub) → *Delivered* (a signed receipt from a device in the recipient's pool) → optionally *Read* (D11).
+- When no participant hub is online, the conversation shows **"Offline: no hub online"**, and new messages wait on the device.
+
+### 8.2 Channels
+- **Roster (D6):** fixed when the channel is created; it can never grow. There are no admins and no roles. Each member may only leave, by signing a leave record for their own pool; nobody can remove anyone else. The channel is dissolved when every member has left.
+- Every member pool's hubs may serve the channel. If the only hub-running member leaves, the channel goes offline unless another member runs a hub.
+- **Creating a channel (D6):** the creator picks the members from her own contacts, and the roster is signed at creation. Each member's app shows the new channel, where they can participate or leave.
+- **Private chat between channel members** (D12): a member taps "Start private chat", which sends a single-use invite and ticket *as a channel message* addressed to one member. The invite is **bound to that member's pool ID**, so the hub that relays it can't redeem it. The resulting 1:1 uses only the two members' own hubs.
+
+### 8.3 Attachments
+- Content-addressed with BLAKE3, and checked chunk by chunk as it arrives.
+- Uploaded once to a hub, which keeps it on disk and serves every recipient.
+- Transfers resume after interruption. The size limit is D20.
+
+### 8.4 Calls
+- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2).
+- The cap is **adaptive** (D21): the hub measures its upload bandwidth, sets the participant cap from it, and lowers video quality as people join. When a direct path between two devices fails, the hub relays their encrypted traffic (D30) rather than terminating it, so 1:1 calls stay end-to-end between devices.
+
+## 9. Onboarding, invites and device linking
+
+### 9.1 Formats
+- **Invite:** `https://saymore.fyi/#i=<base64url>`. It also works pasted into any domain's app, or on its own.
+
+  Payload, signed by the inviter's instance:
+  - version and type (contact, channel or device);
+  - pool ID, manifest hash, invite secret, expiry;
+  - the inviter's hub tickets, **or** a "please reply with your hub" flag if the inviter has no hub.
+
+  It is about 200–400 bytes, which fits in a QR code.
+- **Reply** (only when the inviter has no hub): `https://saymore.fyi/#r=<base64url>`, carrying the invitee's pool ID, manifest hash, hub ticket and a MAC with the invite secret.
+- **Hub pairing code**, printed by `saymore-hub pair` as text and as a terminal QR code: `https://saymore.fyi/#h=<base64url>`, carrying the hub's ticket and a one-time pairing secret.
+
+### 9.2 Inviting a contact
+1. **Alice:** Invite → optional private note ("Mom") → **Share** (share sheet), Copy, or QR code.
+2. **Bob** opens the link.
+   - First time: install the app. On iOS: Add to Home Screen, then paste the invite into the installed app.
+   - Then: create an identity, and name Alice. The name is Bob's own; it is never suggested by Alice (D10).
+3. **If Alice has a hub:** Bob's app connects to it straight away using the ticket. Manifests are verified against the hashes in the invite. Both sides add each other as contacts, and Alice's contact is named from her note. **That's the whole exchange.**
+4. **If only Bob has a hub:** Bob's app shows "Send this reply to Alice". Alice opens it, and her device connects to Bob's hub.
+5. **If neither has a hub:** both apps say so and offer to set one up.
+
+**Invites are single-use** (D9). A second use shows "This invite was already used — ask for a new one."
+
+### 9.3 Linking your own browser device
+- An existing device shows a QR code or link containing a device invite: the pool's hub tickets plus a one-time secret.
+- The new device opens it and connects to the hub. Through the hub, the existing device proposes the new key to the pool, which needs quorum, and the new device syncs.
+- With no hub, the app explains that a hub is needed (D1).
+
+### 9.4 Adding a hub
+1. On the server, run `saymore-hub init` once to create the key, certificate, port and mapping. The systemd service then runs it.
+2. Run `saymore-hub pair`, which prints a pairing link and a QR code.
+3. Open it in the app on any of your devices. The app connects to the hub and adds the hub key and hub record to the pool, which needs quorum. The hub then syncs your conversations from your devices and from other participant hubs.
+
+### 9.5 Stale tickets
+- Devices keep every address and ticket they have seen, and hubs push updated records to every device that connects.
+- If a hub becomes unreachable for good while a contact was away, a fresh invite restores the link without creating a new contact.
+
+## 10. User experience
+
+1. **Install first.**
+   - Opening saymore.fyi on iOS shows "Add to Home Screen" before anything else (D15).
+   - Desktop and Android offer install, and request persistent storage.
+2. **Conversation status is always visible:**
+   - Online: shows which hub;
+   - Offline: no hub online;
+   - Last synced: the time.
+3. **No push notifications.**
+   - In the app: an unread badge, the title and favicon, and a sound while open.
+   - Settings explain that messages are collected when the app opens.
+4. **Hubs** appear in Settings → Your hubs, showing:
+   - status, reachability and when it was last confirmed;
+   - address and port;
+   - storage used;
+   - version, and whether an update is available;
+   - "Add a hub", with a guide to download the binary for your OS and architecture from saymore.fyi, verify it, install it and pair it;
+   - "Remove hub", which is a quorum change.
+5. **Recovery:**
+   - a lost device: suspend it from any other device; it is wiped if it reconnects;
+   - a lost hub means `init --new` or a new machine plus pairing, and contacts need a fresh invite only if they hold no other ticket;
+   - a disputed suspension: settled with the recovery key (D14).
+
+## 11. Distribution and code trust
+
+- saymore.fyi serves the web bundle, the service worker and the hub release files, from a **self-hosted static server** (D26), with access logs disabled. No analytics.
+- Code trust (D19): reproducible builds of the web bundle and the hub binaries. A release manifest of their hashes is signed by the release key.
+  - The service worker checks each web update against the signed manifest and asks the user, showing the hash, before activating it.
+  - `saymore-hub` checks downloaded updates against the same manifest.
+  - Mirrors serve the same signed files.
+- Known limit: the browser fetches the service worker script itself from the server, so a malicious server can eventually replace it. Mirrors and reproducible builds make that detectable, not impossible.
+- The wire protocol carries an explicit version with negotiation, so web apps from different domains and hubs on different versions interoperate.
+
+## 12. Codebase changes
+
+| Component | Fate |
+|---|---|
+| `saymore-core` | **Kept, and it takes over the protocol:** `wire`, `manifest` (hub records, voting rights, suspension/contest/dispute, recovery key, chain sync), `message`, `link` (invite, reply and pairing), `attest` and `roster` modules, plus golden vectors and fuzzing. **Removed:** X25519, ChaCha20-Poly1305, the hand-rolled curve code (replaced by `ed25519-dalek`, D17), and the STUN client. |
+| `saymore-wasm` | **Kept:** BLAKE3, `verify_strict` and protocol validation. Built directly for `wasm32-unknown-unknown` with an `alloc`/`free` API. Served as a separate `.wasm` file. |
+| `saymore-daemon` | **Replaced by `saymore-hub`:** the str0m ICE-lite server, sticky port, PCP/NAT-PMP/UPnP, store and forward, SFU, STUN responses for participants, SQLite, CLI (`init`, `pair`, `status`, `update`), systemd unit. The current HTTP UI and signaling server are removed. |
+| `web/` | Reworked: PWA manifest and service worker; WebCrypto keystore; connecting with tickets; the invite, reply and pairing flows; hub management screens; status UX. Storage overwrite bug fixed (§13). |
+| Tests | Rust unit tests and vectors; hub integration tests; multi-browser Playwright tests against a real hub (D25); a manual real-device matrix including iOS. |
+
+## 13. Risks, spikes and known bugs
+
+| Spike | Question | If it fails |
+|---|---|---|
+| S1 | Can Chrome, Firefox, desktop Safari and **iOS Safari** connect to a str0m ICE-lite hub using only a ticket (connection setup built locally, no signaling)? | Fatal to one-way tickets. Fallback: a signaling step through the side channel. |
+| S2 | Does a single UDP port reliably handle many devices, including after a hub restart? | Sessions are tracked differently |
+| S3 | How well do PCP, NAT-PMP and UPnP work on common home routers, and do IPv6 pinholes open? | More manual setup |
+| S4 | Does STUN from the hub plus device-to-device setup work for the direct path? | Media goes through the hub (SFU) only |
+| S5 | iOS home-screen app: does storage persist? Do connections recover after backgrounding? How does it handle links? | UX adjustments |
+| S6 | Are non-extractable WebCrypto Ed25519 keys available on all targets? | A WASM keystore |
+| S7 | Can a str0m SFU forward media to Safari (H.264 versus VP8 codec choice)? | Pick one codec per call |
+| S8 | How big is the static musl hub? Which DTLS backend does str0m need (OpenSSL vendored statically, or pure Rust)? Does the systemd sandbox work as intended? | Tuning |
+| S9 | Is the WebAuthn PRF extension (passkey-derived key wrapping) available in Chrome, Firefox, Safari and iOS, including in home-screen apps? | PIN-based app lock on those platforms |
+
+Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new identity to be created that **overwrites the existing one** (`web/src/storage.ts:24`, `web/src/state.ts:231`).
+
+## 14. Phases
+
+0. **Spikes S1–S9.** S1 decides whether one-way tickets work. Fix the storage overwrite bug.
+1. **Core:** the protocol modules in Rust, golden vectors, fuzzing; the new WASM build and API; the WebCrypto keystore; crypto removal; esbuild with `tsc --noEmit` (D23); GitHub Actions CI (D24) running build, tests, size budget (120 KB gzip, D18), hub builds for both architectures, and Playwright.
+2. **Hub skeleton:** `saymore-hub init` and `pair`, sticky port, port mapping, ICE-lite data channels, attestation, systemd unit, static builds for the D3 targets.
+3. **PWA shell:** manifest, service worker with signed-update checks, install-first UX, persistent storage, connecting with tickets, hub pairing UI.
+4. **Invites and contacts:** invite and reply formats, the handshake, share sheet, QR, paste, device linking, app lock, suspension and recovery key, chain sync.
+5. **Messaging:** store and forward on hubs, receipts, status UX, attachments with verified streaming, hub-to-hub sync.
+6. **Channels:** roster, fan-out, private-chat invites.
+7. **Calls:** hub SFU, the direct path (STUN from the hub, D30 relay), the cap.
+8. **Release:** reproducible builds, signed release manifest, packages (D28), hub updates (D29), saymore.fyi hosting and mirrors, an external audit, rewritten SPECIFICATION and THREAT_MODEL, an accessibility pass, the device matrix.
+
+## 15. Decision register
+
+| ID | Decision | Recommendation | Status |
+|---|---|---|---|
+| D1 | Strict hub rule, even for in-person contact and own-device sync | Strict | **decided: strict** |
+| D2 | How content travels | Through hubs; direct when possible without a third party | **decided** |
+| D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd) |
+| D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **decided** |
+| D5 | Hub key rights | Restricted: cannot vote on pool changes, can be removed by quorum | **decided: restricted** |
+| D6 | Channel roster changes | Admins sign changes; the creator is the first admin; anyone may leave | **decided: the roster is fixed at creation and can never grow; members may only leave themselves, and nobody can remove others; the channel is dissolved when everyone has left** |
+| D7 | Hub retention and history | Full history of own conversations; undelivered messages kept 30 days; new members get history from when they join | **decided: full history; each hub sets its own retention; the default is no expiry** |
+| D8 | Several hubs in one conversation | Fully replicate the conversation between participant hubs | **decided: full replication** |
+| D9 | Invite reuse | Single-use | **decided: single-use** |
+| D10 | Inviter-suggested name | No | **decided: no** |
+| D11 | Read receipts | Off by default, opt-in per contact | **decided** |
+| D12 | Private chat between channel members | Via a single-use invite sent in the channel | **decided**; the invite can be redeemed only by the named recipient's pool, so a channel hub that relays it can't use it |
+| D13 | Protecting against lost or stolen devices | (originally: leases) | **decided: no key expiry; app lock + suspend from any one device with a 7-day contest window + remote wipe** |
+| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked** |
+| D15 | iOS install before identity | Required | **decided: required** |
+| D16 | Wire encoding | Custom length-prefixed records | **decided** |
+| D17 | Signing and verification | Devices: non-extractable WebCrypto Ed25519 keys, `verify_strict` in WASM. Hub: `ed25519-dalek`. | **decided** |
+| D18 | Web bundle budget | No single-file requirement; 80 KB gzip for the first load | **decided: 120 KB gzip, multi-file** |
+| D19 | Code trust | Reproducible builds, signed release manifest, service worker update prompt, hub verifies updates, mirrors | **decided: full set** |
+| D20 | Attachment limit | 100 MB per file, after verified streaming lands | **decided** |
+| D21 | Group call cap | 4 for home hubs, configurable per hub | **decided: adaptive** (the hub measures its upload and sets the cap, lowering quality as people join) |
+| D22 | Hub WebRTC stack | `str0m` | **decided: str0m** |
+| D23 | Web bundler | esbuild | **decided** |
+| D24 | Hosted CI | Local script now, hosted later | **decided: GitHub Actions now** |
+| D25 | Browser test harness | Playwright | **decided: Playwright** |
+| D26 | saymore.fyi hosting | Your call | **decided: self-hosted static server** |
+| D27 | Hub storage | SQLite (statically linked `rusqlite`) plus content-addressed attachment files | **decided** |
+| D28 | Hub packaging | A tarball with the binary, systemd unit and install script; `.deb`/`.rpm` later | **decided** |
+| D29 | Hub updates | `saymore-hub update` on demand, verified against the signed manifest; no automatic updates | **decided: automatic, verified** (a systemd timer) |
+| D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** |
