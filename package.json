@@ -1,0 +1,11 @@
+{
+  "name": "saymore",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Minimalist peer-to-peer social communication app",
+  "type": "module",
+  "scripts": {
+    "build": "node --no-warnings scripts/build-web.mjs && cargo build --release -p saymore-daemon --offline",
+    "test": "node --no-warnings tests/daemon-smoke.mjs && node --no-warnings tests/security-regression.mjs"
+  }
+}
