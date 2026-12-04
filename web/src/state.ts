@@ -208,7 +208,14 @@ export async function initializeAppState(): Promise<void> {
   const initialSurface: SurfaceMode =
     urlParams.get('surface') === 'bootstrap' ? 'bootstrap' : 'app';
 
-  const saved = await loadPersistedSnapshot();
+  const loaded = await loadPersistedSnapshot();
+  if (!loaded.ok) {
+    // Never fall through to creating (and saving) a fresh identity when the saved one could
+    // not be read: that would overwrite it. Keep running in memory without saving.
+    storageUnavailable = true;
+    console.warn('saymore: saved data could not be read; changes in this session will not be saved');
+  }
+  const saved = loaded.ok ? loaded.snapshot : null;
   const now = Date.now();
 
   if (saved && saved.keyring && saved.keyring.ed25519PubHex) {
@@ -274,8 +281,10 @@ export async function initializeAppState(): Promise<void> {
   notify();
 }
 
+let storageUnavailable = false;
+
 export async function persistNow(): Promise<void> {
-  if (!state.ready) return;
+  if (!state.ready || storageUnavailable) return;
   const snap: PersistedSnapshot = {
     keyring: state.keyring,
     pendingRotationKeyring,

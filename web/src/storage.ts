@@ -21,7 +21,7 @@ function openDb(): Promise<IDBDatabase> {
     const timer = setTimeout(() => {
       dbPromise = null;
       reject(new Error('IndexedDB open timeout'));
-    }, 350);
+    }, 5000);
     try {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -56,18 +56,26 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-export async function loadPersistedSnapshot(): Promise<PersistedSnapshot | null> {
-  try {
-    const db = await openDb();
-    return await new Promise<PersistedSnapshot | null>((resolve) => {
-      const tx = db.transaction('kv', 'readonly');
-      const req = tx.objectStore('kv').get('snapshot');
-      req.onsuccess = () => resolve((req.result as PersistedSnapshot) || null);
-      req.onerror = () => resolve(null);
-    });
-  } catch {
-    return null;
+// Distinguishes "storage opened and holds no snapshot" (a genuine first run) from "storage
+// could not be read". Only the first may create a new identity: treating a slow or failed
+// open as a first run used to create a fresh identity and overwrite the saved one.
+export type SnapshotLoad = { ok: true; snapshot: PersistedSnapshot | null } | { ok: false };
+
+export async function loadPersistedSnapshot(): Promise<SnapshotLoad> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const db = await openDb();
+      return await new Promise<SnapshotLoad>((resolve) => {
+        const tx = db.transaction('kv', 'readonly');
+        const req = tx.objectStore('kv').get('snapshot');
+        req.onsuccess = () => resolve({ ok: true, snapshot: (req.result as PersistedSnapshot) || null });
+        req.onerror = () => resolve({ ok: false });
+      });
+    } catch {
+      // Retry: the open may have timed out on a slow cold start.
+    }
   }
+  return { ok: false };
 }
 
 export async function savePersistedSnapshot(snap: PersistedSnapshot): Promise<void> {

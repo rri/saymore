@@ -71,7 +71,7 @@ const combined = `
 const __SAYMORE_WASM_B64__ = "${wasmB64}";
 ${loadTs('web/src/wasm.ts')}
 ${loadTs('web/src/sigil.ts')}
-const loadPersistedSnapshot = async () => null;
+const loadPersistedSnapshot = async () => ({ ok: true, snapshot: null });
 const savePersistedSnapshot = async () => {};
 const hydrateAttachmentUrl = async () => {};
 ${loadTs('web/src/state.ts')}
