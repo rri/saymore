@@ -329,6 +329,7 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D28 | Hub packaging | A tarball with the binary, systemd unit and install script; `.deb`/`.rpm` later | **decided** |
 | D29 | Hub updates | `saymore-hub update` on demand, verified against the signed manifest; no automatic updates | **decided: automatic, verified** (a systemd timer) |
 | D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** |
+| D31 | Hub install mode | Root install (dedicated system account, system services), or also a rootless per-user install | **decided: root (sudo) only.** It works unchanged on atomic Fedora (checked on Kinoite 45); a rootless hub would run as the user and is not offered |
 
 ## 16. Implementation status (2026-12-04)
 
