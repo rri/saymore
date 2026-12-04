@@ -16,6 +16,15 @@ pub struct Mapping {
 
 pub const LIFETIME_S: u32 = 3600;
 
+/// The PCP mapping nonce: stable per hub, so `saymore-hub unmap` can delete the mapping later
+/// (a PCP server deletes a mapping only for a request with the nonce that created it).
+pub fn pcp_nonce(hub_key: &[u8; 32]) -> [u8; 12] {
+    let h = saymore_core::crypto::blake3_tagged("saymore/pcp-nonce/1", &[hub_key]);
+    let mut n = [0u8; 12];
+    n.copy_from_slice(&h[..12]);
+    n
+}
+
 /// The IPv4 default gateway, from /proc/net/route.
 pub fn gateway() -> Option<Ipv4Addr> {
     let routes = std::fs::read_to_string("/proc/net/route").ok()?;
@@ -82,11 +91,17 @@ fn udp_exchange(to: SocketAddr, req: &[u8], timeout: Duration) -> Option<Vec<u8>
     None
 }
 
-fn pcp_map(gw: Ipv4Addr, me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
+fn pcp_map(
+    gw: Ipv4Addr,
+    me: Ipv4Addr,
+    port: u16,
+    lifetime: u32,
+    nonce: &[u8; 12],
+) -> Option<Mapping> {
     let mut req = vec![2u8, 1, 0, 0];
     req.extend_from_slice(&lifetime.to_be_bytes());
     req.extend_from_slice(&me.to_ipv6_mapped().octets());
-    req.extend_from_slice(&crate::identity::random::<12>());
+    req.extend_from_slice(nonce);
     req.extend_from_slice(&[17, 0, 0, 0]);
     req.extend_from_slice(&port.to_be_bytes());
     req.extend_from_slice(&port.to_be_bytes());
@@ -98,6 +113,12 @@ fn pcp_map(gw: Ipv4Addr, me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mappi
     )?;
     if r.len() < 60 || r[0] != 2 || r[1] != 0x81 || r[3] != 0 {
         return None;
+    }
+    if lifetime == 0 {
+        return Some(Mapping {
+            method: "PCP",
+            external: None,
+        });
     }
     let ext_port = u16::from_be_bytes([r[42], r[43]]);
     let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&r[44..60]).ok()?);
@@ -122,6 +143,12 @@ fn natpmp_map(gw: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
     if r.len() < 16 || r[1] != 129 || r[2..4] != [0, 0] {
         return None;
     }
+    if lifetime == 0 {
+        return Some(Mapping {
+            method: "NAT-PMP",
+            external: None,
+        });
+    }
     let ext_port = u16::from_be_bytes([r[10], r[11]]);
     (ext_port == port).then_some(Mapping {
         method: "NAT-PMP",
@@ -144,7 +171,37 @@ fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
     Some(&s[i..j])
 }
 
-fn upnp_map(me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
+struct Upnp {
+    addr: SocketAddr,
+    hostport: String,
+    control: String,
+    service: &'static str,
+}
+
+impl Upnp {
+    fn soap(&self, action: &str, args: &str) -> Option<String> {
+        let service = self.service;
+        let body = format!(
+            "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service}\">{args}</u:{action}></s:Body></s:Envelope>"
+        );
+        http(
+            self.addr,
+            &format!(
+                "POST {} HTTP/1.0\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service}#{action}\"\r\nContent-Length: {}\r\n\r\n{body}",
+                self.control,
+                self.hostport,
+                body.len()
+            ),
+        )
+    }
+}
+
+fn ok(resp: &str) -> bool {
+    resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200")
+}
+
+/// Finds the router's UPnP-IGD connection service.
+fn upnp() -> Option<Upnp> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
     let search = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
@@ -183,28 +240,26 @@ fn upnp_map(me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
     } else {
         format!("/{control}")
     };
-    let soap = |action: &str, args: &str| {
-        let body = format!(
-            "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service}\">{args}</u:{action}></s:Body></s:Envelope>"
-        );
-        http(
-            addr,
-            &format!(
-                "POST {control} HTTP/1.0\r\nHost: {hostport}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service}#{action}\"\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-        )
-    };
-    let add = soap(
+    Some(Upnp {
+        addr,
+        hostport: hostport.to_string(),
+        control,
+        service,
+    })
+}
+
+fn upnp_map(me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
+    let u = upnp()?;
+    let add = u.soap(
         "AddPortMapping",
         &format!(
             "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{port}</NewInternalPort><NewInternalClient>{me}</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>saymore-hub</NewPortMappingDescription><NewLeaseDuration>{lifetime}</NewLeaseDuration>"
         ),
     )?;
-    if !add.starts_with("HTTP/1.1 200") && !add.starts_with("HTTP/1.0 200") {
+    if !ok(&add) {
         return None;
     }
-    let ext = soap("GetExternalIPAddress", "").and_then(|r| {
+    let ext = u.soap("GetExternalIPAddress", "").and_then(|r| {
         between(&r, "<NewExternalIPAddress>", "</NewExternalIPAddress>")
             .and_then(|v| v.trim().parse().ok())
     });
@@ -214,15 +269,50 @@ fn upnp_map(me: Ipv4Addr, port: u16, lifetime: u32) -> Option<Mapping> {
     })
 }
 
+fn upnp_unmap(port: u16) -> bool {
+    upnp()
+        .and_then(|u| {
+            u.soap(
+                "DeletePortMapping",
+                &format!(
+                    "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+                ),
+            )
+        })
+        .is_some_and(|r| ok(&r))
+}
+
 /// Tries every router protocol in turn.
-pub fn map_port(port: u16) -> Option<Mapping> {
+pub fn map_port(port: u16, nonce: &[u8; 12]) -> Option<Mapping> {
     let gw = gateway()?;
     let Some(IpAddr::V4(me)) = local_addr_towards(gw.into()) else {
         return None;
     };
-    pcp_map(gw, me, port, LIFETIME_S)
+    pcp_map(gw, me, port, LIFETIME_S, nonce)
         .or_else(|| natpmp_map(gw, port, LIFETIME_S))
         .or_else(|| upnp_map(me, port, LIFETIME_S))
+}
+
+/// Asks the router to delete the hub's mapping with every protocol (whichever made it), and
+/// returns the protocols that confirmed. Routers that know no mapping for the port also confirm.
+pub fn unmap_port(port: u16, nonce: &[u8; 12]) -> Vec<&'static str> {
+    let Some(gw) = gateway() else {
+        return Vec::new();
+    };
+    let Some(IpAddr::V4(me)) = local_addr_towards(gw.into()) else {
+        return Vec::new();
+    };
+    let mut done = Vec::new();
+    if pcp_map(gw, me, port, 0, nonce).is_some() {
+        done.push("PCP");
+    }
+    if natpmp_map(gw, port, 0).is_some() {
+        done.push("NAT-PMP");
+    }
+    if upnp_unmap(port) {
+        done.push("UPnP-IGD");
+    }
+    done
 }
 
 /// Whether an address is public (routable on the internet).

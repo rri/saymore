@@ -14,6 +14,7 @@ command -v systemctl >/dev/null || { echo "saymore-hub needs systemd" >&2; exit 
 id saymore-hub >/dev/null 2>&1 || useradd --system --home-dir /var/lib/saymore-hub --no-create-home --shell /usr/sbin/nologin saymore-hub
 install -d -m 700 -o saymore-hub -g saymore-hub /var/lib/saymore-hub
 install -m 755 saymore-hub /usr/local/bin/saymore-hub
+install -D -m 755 uninstall.sh /usr/local/sbin/saymore-hub-uninstall
 install -m 644 saymore-hub.service saymore-hub-update.service saymore-hub-update.timer /etc/systemd/system/
 systemctl daemon-reload
 
@@ -26,3 +27,4 @@ runuser -u saymore-hub -- env SAYMORE_HUB_DIR=/var/lib/saymore-hub /usr/local/bi
 echo
 echo "Next: add this hub to your identity:"
 echo "  sudo -u saymore-hub SAYMORE_HUB_DIR=/var/lib/saymore-hub saymore-hub pair"
+echo "To remove it completely later:  sudo saymore-hub-uninstall"

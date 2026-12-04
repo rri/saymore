@@ -42,3 +42,24 @@ matches the release manifest signed by the saymore release key built into the bi
 | `upload_mbps` | Upload bandwidth, which sets the call size cap (default 20) |
 | `portmap` | `off` to stop asking the router for a port mapping |
 | `auto_update` | `off` to stop automatic updates |
+
+## Uninstall
+
+1. In saymore, remove the hub from your identity (Settings → Hubs → Remove), so your devices stop
+   looking for it. Conversations it carried continue through other participants' hubs.
+2. On the hub machine: `sudo saymore-hub-uninstall` (or `sudo ./uninstall.sh` from the release).
+
+It lists everything it will delete and asks you to type `delete` (`--yes` skips the question).
+Then it stops the services, asks the router to delete the port mapping, and removes:
+
+- the binary (`/usr/local/bin/saymore-hub`, and the updater's `.prev`/`.new` copies);
+- the data in `/var/lib/saymore-hub`: the hub key, conversations and attachments (not recoverable);
+- the services and timer, their enable links and any overrides (`systemctl edit`), and the timer's
+  stamp;
+- any other file owned by the `saymore-hub` account, then the account and its group;
+- itself.
+
+Finally it checks that none of this is left: it exits 0 only then, and otherwise lists what is
+left and exits 1. It leaves the hub's lines in the system journal (they age out with the rest of
+it) and the folder you unpacked the release into. If no router answers, delete the forwarding of
+the hub's UDP port by hand if you set one up.

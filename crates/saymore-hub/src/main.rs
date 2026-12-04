@@ -35,6 +35,8 @@ Usage:
                                         app_url.
   saymore-hub update [--check]             Install the newest release verified against the signed
                                         release manifest (the update timer runs this).
+  saymore-hub unmap                        Ask the router to delete this hub's port mapping (the
+                                        uninstaller runs this after stopping the hub).
   saymore-hub version
 
 Environment:
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
         Some("status") => status(),
         Some("set") => set(&args[1..]),
         Some("update") => update::run(args.iter().any(|a| a == "--check")),
+        Some("unmap") => unmap(),
         Some("version" | "--version" | "-V") => {
             println!("saymore-hub {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -183,6 +186,26 @@ fn pair() -> Result<(), String> {
             code.render::<qrcode::render::unicode::Dense1x2>()
                 .quiet_zone(true)
                 .build()
+        );
+    }
+    Ok(())
+}
+
+fn unmap() -> Result<(), String> {
+    let (dir, store) = open()?;
+    let id = identity::load(&dir, &store)?;
+    let done = portmap::unmap_port(id.port, &portmap::pcp_nonce(&id.key));
+    store.set_setting("portmap_method", "none")?;
+    if done.is_empty() {
+        println!(
+            "no router answered; no port mapping to delete (or delete UDP {} by hand)",
+            id.port
+        );
+    } else {
+        println!(
+            "router confirmed deletion of UDP {} ({})",
+            id.port,
+            done.join(", ")
         );
     }
     Ok(())

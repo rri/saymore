@@ -24,14 +24,15 @@ for (const f of readdirSync(bins).filter((f) => /^saymore-hub-(x86_64|aarch64)$/
   const arch = f.slice('saymore-hub-'.length);
   copyFileSync(join(bins, f), join(stage, f));
   chmodSync(join(stage, f), 0o755);
-  // The tarball: saymore-hub/{saymore-hub, install.sh, units, README.md}.
+  // The tarball: saymore-hub/{saymore-hub, install.sh, uninstall.sh, units, README.md}.
   const pkg = join(ROOT, 'target/pkg', arch, 'saymore-hub');
   rmSync(dirname(pkg), { recursive: true, force: true });
   mkdirSync(pkg, { recursive: true });
   copyFileSync(join(bins, f), join(pkg, 'saymore-hub'));
   chmodSync(join(pkg, 'saymore-hub'), 0o755);
-  for (const x of ['install.sh', 'saymore-hub.service', 'saymore-hub-update.service', 'saymore-hub-update.timer', 'README.md']) copyFileSync(join(ROOT, 'deploy/hub', x), join(pkg, x));
+  for (const x of ['install.sh', 'uninstall.sh', 'saymore-hub.service', 'saymore-hub-update.service', 'saymore-hub-update.timer', 'README.md']) copyFileSync(join(ROOT, 'deploy/hub', x), join(pkg, x));
   chmodSync(join(pkg, 'install.sh'), 0o755);
+  chmodSync(join(pkg, 'uninstall.sh'), 0o755);
   copyFileSync(join(ROOT, 'LICENSE'), join(pkg, 'LICENSE'));
   execFileSync('tar', ['--sort=name', '--owner=0', '--group=0', '--numeric-owner', '--mtime=@0', '-czf', join(stage, `saymore-hub-${arch}-linux.tar.gz`), '-C', dirname(pkg), 'saymore-hub'], { env: { ...process.env, GZIP: '-n' } });
 }

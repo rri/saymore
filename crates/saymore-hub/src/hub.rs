@@ -161,8 +161,9 @@ impl Hub {
     fn start_portmap(&mut self) {
         let (tx, rx) = channel();
         let port = self.id.port;
+        let nonce = portmap::pcp_nonce(&self.id.key);
         std::thread::spawn(move || {
-            let _ = tx.send(portmap::map_port(port));
+            let _ = tx.send(portmap::map_port(port, &nonce));
         });
         self.portmap_rx = Some(rx);
         self.next_portmap = Instant::now() + Duration::from_secs(portmap::LIFETIME_S as u64 / 2);
