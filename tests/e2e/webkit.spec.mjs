@@ -24,7 +24,7 @@ async function user(bt, url) {
   await page.click('[data-step=create]');
   await page.fill('#pin1', '123456');
   await page.fill('#pin2', '123456');
-  await page.click('[data-action=create-pin]');
+  await page.click('[data-action=create-setup]');
   return page;
 }
 
@@ -36,7 +36,7 @@ test('WebKit joins and talks', async () => {
   await alice.fill('#pasted', hub.pair());
   await alice.click('[data-action=use-pasted]');
   await alice.click('[data-action=pair]');
-  await expect(alice.locator('.me')).toContainText('1 hub');
+  await expect.poll(() => hub.status()).toContain('owner pool');
   await alice.click('[data-m=invite]');
   await alice.fill('#note', 'Wes');
   await alice.click('[data-action=make-invite]');

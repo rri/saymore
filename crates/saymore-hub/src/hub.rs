@@ -23,7 +23,7 @@ use saymore_core::frame::{self, Frame};
 use saymore_core::link::{Addr, HubRecord};
 use saymore_core::msg::{Content, Message, Roster};
 use saymore_core::pool::{
-    Op, OpBody, OpKind, PoolState, Role, TAG_OP, decode_log, encode_log, prefer, replay,
+    Op, OpBody, OpKind, PoolState, Role, TAG_OP, decode_log, encode_log, merge, replay,
 };
 
 use crate::calls::Calls;
@@ -682,7 +682,8 @@ impl Hub {
         a.encode()
     }
 
-    /// Merges a log a client sent with the stored one (fork choice) and stores the winner.
+    /// Merges a log a client sent with the stored one (fork choice plus moved joins, D33) and
+    /// stores the result.
     fn merge_log(&mut self, pool: &Hash, incoming: &[u8]) -> Option<PoolState> {
         let now = now_ms();
         let theirs = decode_log(incoming)
@@ -695,7 +696,7 @@ impl Hub {
             Some(ours)
         };
         let chosen: Vec<Op> = match (theirs, ours) {
-            (Some(t), Some(o)) => prefer(&o, &t).to_vec(),
+            (Some(t), Some(o)) => merge(&o, &t, now).unwrap_or(o),
             (Some(t), None) => t,
             (None, Some(o)) => o,
             (None, None) => return None,

@@ -16,6 +16,8 @@ interface Exports {
   saymore_blake3_keyed(p: number, l: number): number;
   saymore_verify(p: number, l: number): number;
   saymore_pool_replay(p: number, l: number, now: bigint): number;
+  saymore_pool_merge(p: number, l: number, now: bigint): number;
+  saymore_qr_decode(p: number, l: number, w: number, h: number): number;
   saymore_message_check(p: number, l: number): number;
   saymore_roster_check(p: number, l: number): number;
   saymore_invite_check(p: number, l: number): number;
@@ -70,6 +72,23 @@ export function verify(key: Bytes, tag: string, body: Bytes, sig: Bytes): boolea
 /// Replays a pool log; throws if any operation breaks the rules.
 export function replayPool(log: Bytes, now = Date.now()): PoolState {
   return decodePoolState(call(ex!.saymore_pool_replay, log, BigInt(now)));
+}
+
+/// Merges two valid logs of one pool (D33): the preferred one plus joins moved from the other.
+export function mergePool(a: Bytes, b: Bytes, now = Date.now()): Bytes {
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, a.length);
+  return call(ex!.saymore_pool_merge, concat(len, a, b), BigInt(now));
+}
+
+/// Reads a QR code from a grayscale image (one byte per pixel, D34); null if none is readable.
+export function decodeQr(gray: Uint8Array, w: number, h: number): Bytes | null {
+  if (!ex) throw new Error('core not loaded');
+  ex.saymore_reset();
+  const p = ex.saymore_alloc(gray.length);
+  new Uint8Array(ex.memory.buffer, p, gray.length).set(gray);
+  if (ex.saymore_qr_decode(p, gray.length, w, h) !== 0) return null;
+  return new Uint8Array(ex.memory.buffer, ex.saymore_result_ptr(), ex.saymore_result_len()).slice();
 }
 
 /// Checks a message's signature; returns its ID.

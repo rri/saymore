@@ -98,7 +98,7 @@ writeFileSync(join(DIST, 'releases', 'manifest'), manifest);
 
 // ---- size budget ---------------------------------------------------------------------------
 
-const firstLoad = ['index.html', 'app.js', 'app.css', 'saymore.wasm', 'manifest.webmanifest', 'icon.svg'];
+const firstLoad = ['index.html', 'app.js', 'app.css', 'saymore.wasm', 'manifest.webmanifest', 'icon.svg', 'icon-app.svg'];
 let total = 0;
 for (const f of firstLoad) {
   const gz = gzipSync(readFileSync(join(DIST, f)), { level: 9 }).length;

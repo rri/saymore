@@ -12,8 +12,8 @@ use crate::frame::{self, Frame};
 use crate::link::{Addr, HubRecord, Invite, InviteKind, Reply, TAG_INVITE, TAG_REPLY, Ticket};
 use crate::msg::{Content, Message, Roster, TAG_MSG, TAG_ROSTER, dm_id};
 use crate::pool::{
-    Op, OpBody, OpKind, PoolState, Role, SUSPEND_WINDOW_MS, TAG_OP, decode_log, encode_log,
-    pool_id, quorum, replay,
+    Op, OpBody, OpKind, PoolState, Role, SUSPEND_WINDOW_MS, TAG_JOIN, TAG_OP, decode_log,
+    encode_log, join_statement, merge, pool_id, quorum, replay,
 };
 
 fn sk(n: u8) -> SigningKey {
@@ -173,6 +173,123 @@ fn second_device_requires_recovery_key() {
         )
         .unwrap();
     assert_eq!(st.voting().len(), 2);
+}
+
+fn join(log: &Log, ts: u64, key: u8, admit: u8, t: u64) -> Op {
+    let st = join_statement(&log.ops[0].body.pool, &pk(admit), &pk(key), t);
+    log.next(
+        ts,
+        OpKind::Join {
+            key: pk(key),
+            admit: pk(admit),
+            t,
+            by_admit: sign(admit, TAG_JOIN, &st),
+            by_key: sign(key, TAG_JOIN, &st),
+        },
+        &[],
+    )
+}
+
+fn with_recovery() -> Log {
+    let mut log = Log::genesis(1, 1000);
+    log.push(1001, OpKind::SetRecovery { key: pk(9) }, &[1, 9])
+        .unwrap();
+    log
+}
+
+#[test]
+fn admit_then_join_adds_a_voting_device_once() {
+    let mut log = Log::genesis(1, 1000);
+    let admit = OpKind::Admit {
+        key: pk(6),
+        expiry: 5000,
+    };
+    assert_eq!(
+        log.push(1001, admit.clone(), &[1, 6]),
+        Err(Error::RecoveryRequired)
+    );
+    let mut log = with_recovery();
+    assert_eq!(
+        log.push(1002, admit.clone(), &[1]),
+        Err(Error::NoProofOfPossession)
+    );
+    log.push(1002, admit, &[1, 6]).unwrap();
+    // A join must carry no op signatures, valid statements, and a time inside the admit.
+    let good = join(&log, 1003, 2, 6, 1003);
+    let mut signed = good.clone();
+    signed
+        .sigs
+        .push((pk(2), sign(2, TAG_OP, &good.body.encode())));
+    let st = log.state(1003).unwrap();
+    assert_eq!(st.apply(&signed), Err(Error::BadSigners));
+    assert_eq!(
+        st.apply(&join(&log, 1003, 2, 6, 6000)),
+        Err(Error::BadValue)
+    );
+    assert_eq!(
+        st.apply(&join(&log, 1003, 2, 7, 1003)),
+        Err(Error::BadValue)
+    );
+    let mut forged = good.clone();
+    if let OpKind::Join { by_key, .. } = &mut forged.body.kind {
+        by_key[0] ^= 1;
+    }
+    assert_eq!(st.apply(&forged), Err(Error::NoProofOfPossession));
+    let st = st.apply(&good).unwrap();
+    log.ops.push(good);
+    assert_eq!(st.voting().len(), 2);
+    assert!(st.admits.is_empty());
+    // The admit is used up.
+    assert_eq!(
+        st.apply(&join(&log, 1004, 3, 6, 1004)),
+        Err(Error::BadValue)
+    );
+}
+
+#[test]
+fn merge_moves_joins_onto_the_preferred_branch() {
+    let mut base = with_recovery();
+    base.push(
+        1002,
+        OpKind::Admit {
+            key: pk(6),
+            expiry: 5000,
+        },
+        &[1, 6],
+    )
+    .unwrap();
+    // The new device's branch: the join.
+    let mut joined = Log {
+        ops: base.ops.clone(),
+    };
+    let j = join(&joined, 1003, 2, 6, 1003);
+    joined.ops.push(j);
+    // The old device's branch: two other changes, so it's longer and wins.
+    let mut other = Log {
+        ops: base.ops.clone(),
+    };
+    other
+        .push(
+            1004,
+            OpKind::Admit {
+                key: pk(7),
+                expiry: 6000,
+            },
+            &[1, 7],
+        )
+        .unwrap();
+    other
+        .push(1005, OpKind::SetRecovery { key: pk(10) }, &[1, 10])
+        .unwrap();
+    for (a, b) in [(&joined.ops, &other.ops), (&other.ops, &joined.ops)] {
+        let m = merge(a, b, 2000).unwrap();
+        assert_eq!(m.len(), other.ops.len() + 1);
+        let st = replay(&m, 2000).unwrap();
+        assert!(st.is_active(&pk(2), Role::Device));
+        assert_eq!(st.admits.len(), 1);
+        // Merging again changes nothing.
+        assert_eq!(merge(&m, b, 2000).unwrap(), m);
+    }
 }
 
 #[test]

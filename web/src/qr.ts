@@ -1,29 +1,54 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact, zero-dependency ISO/IEC 18004 QR Code encoder (Byte mode, EC Level L, Versions 1..10)
+// Compact, zero-dependency ISO/IEC 18004 QR Code encoder (byte mode, EC level L, versions 1–20).
+// The camera reader is the WASM core's (crates/saymore-wasm/src/qr.rs, D34).
 
 interface VersionSpec {
   ecPerBlock: number;
   blocks: number[];
-  align: number[];
 }
 
+const rep = (n: number, d: number): number[] => Array<number>(n).fill(d);
 const SPECS: VersionSpec[] = [
-  { ecPerBlock: 0, blocks: [], align: [] }, // placeholder index 0
-  { ecPerBlock: 7, blocks: [19], align: [] },
-  { ecPerBlock: 10, blocks: [34], align: [6, 18] },
-  { ecPerBlock: 15, blocks: [55], align: [6, 22] },
-  { ecPerBlock: 20, blocks: [80], align: [6, 26] },
-  { ecPerBlock: 26, blocks: [108], align: [6, 30] },
-  { ecPerBlock: 18, blocks: [68, 68], align: [6, 34] },
-  { ecPerBlock: 20, blocks: [78, 78], align: [6, 22, 38] },
-  { ecPerBlock: 24, blocks: [97, 97], align: [6, 24, 42] },
-  { ecPerBlock: 30, blocks: [116, 116], align: [6, 26, 46] },
-  { ecPerBlock: 18, blocks: [68, 68, 69, 69], align: [6, 28, 50] },
-  { ecPerBlock: 20, blocks: [81, 81, 81, 81], align: [6, 30, 54] },
-  { ecPerBlock: 24, blocks: [92, 92, 93, 93], align: [6, 32, 58] },
-  { ecPerBlock: 26, blocks: [107, 107, 107, 107], align: [6, 34, 62] },
-  { ecPerBlock: 30, blocks: [115, 115, 115, 116], align: [6, 26, 46, 66] },
+  { ecPerBlock: 0, blocks: [] }, // placeholder index 0
+  { ecPerBlock: 7, blocks: [19] },
+  { ecPerBlock: 10, blocks: [34] },
+  { ecPerBlock: 15, blocks: [55] },
+  { ecPerBlock: 20, blocks: [80] },
+  { ecPerBlock: 26, blocks: [108] },
+  { ecPerBlock: 18, blocks: [68, 68] },
+  { ecPerBlock: 20, blocks: [78, 78] },
+  { ecPerBlock: 24, blocks: [97, 97] },
+  { ecPerBlock: 30, blocks: [116, 116] },
+  { ecPerBlock: 18, blocks: [68, 68, 69, 69] },
+  { ecPerBlock: 20, blocks: rep(4, 81) },
+  { ecPerBlock: 24, blocks: [92, 92, 93, 93] },
+  { ecPerBlock: 26, blocks: rep(4, 107) },
+  { ecPerBlock: 30, blocks: [115, 115, 115, 116] },
+  { ecPerBlock: 22, blocks: [...rep(5, 87), 88] },
+  { ecPerBlock: 24, blocks: [...rep(5, 98), 99] },
+  { ecPerBlock: 28, blocks: [107, ...rep(5, 108)] },
+  { ecPerBlock: 30, blocks: [...rep(5, 120), 121] },
+  { ecPerBlock: 28, blocks: [...rep(3, 113), ...rep(4, 114)] },
+  { ecPerBlock: 28, blocks: [...rep(3, 107), ...rep(5, 108)] },
 ];
+export const MAX_VERSION = 20;
+
+/// Alignment pattern centres along one axis.
+function alignPositions(v: number): number[] {
+  if (v === 1) return [];
+  const size = 17 + 4 * v;
+  const n = Math.floor(v / 7) + 2;
+  const step = v === 32 ? 26 : Math.floor((v * 4 + n * 2 + 1) / (n * 2 - 2)) * 2;
+  const out = [6];
+  for (let i = n - 1, pos = size - 7; i >= 1; i--, pos -= step) out[i] = pos;
+  return out;
+}
+
+/// The most bytes a version holds in byte mode.
+export function capacity(v: number): number {
+  const totalDataCw = SPECS[v].blocks.reduce((a, b) => a + b, 0);
+  return Math.floor((totalDataCw * 8 - 4 - (v <= 9 ? 8 : 16)) / 8);
+}
 
 const GF_EXP = new Uint8Array(512);
 const GF_LOG = new Uint8Array(256);
@@ -73,14 +98,9 @@ function rsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
   return rem;
 }
 
-function pickVersion(byteLen: number): number {
-  for (let v = 1; v <= 14; v++) {
-    const totalDataCw = SPECS[v].blocks.reduce((a, b) => a + b, 0);
-    const headerBits = 4 + (v <= 9 ? 8 : 16);
-    const maxBytes = Math.floor((totalDataCw * 8 - headerBits) / 8);
-    if (byteLen <= maxBytes) return v;
-  }
-  throw new Error(`QR payload (${byteLen} bytes) exceeds 458-byte Version 14-L capacity`);
+function pickVersion(byteLen: number, min: number): number {
+  for (let v = min; v <= MAX_VERSION; v++) if (byteLen <= capacity(v)) return v;
+  throw new Error(`QR payload (${byteLen} bytes) exceeds the Version ${MAX_VERSION}-L capacity`);
 }
 
 function buildCodewords(utf8: Uint8Array, version: number): Uint8Array {
@@ -207,8 +227,12 @@ function penaltyScore(modules: Uint8Array, size: number): number {
 }
 
 export function encodeQrMatrix(text: string): { modules: Uint8Array; size: number } {
-  const utf8 = new TextEncoder().encode(text);
-  const version = pickVersion(utf8.length);
+  return encodeQrBytes(new TextEncoder().encode(text));
+}
+
+/// Encodes bytes in the smallest version from `minVersion` up that holds them.
+export function encodeQrBytes(utf8: Uint8Array, minVersion = 1): { modules: Uint8Array; size: number } {
+  const version = pickVersion(utf8.length, minVersion);
   const size = 17 + version * 4;
   const codewords = buildCodewords(utf8, version);
 
@@ -243,7 +267,7 @@ export function encodeQrMatrix(text: string): { modules: Uint8Array; size: numbe
   }
 
   // Alignment patterns
-  const align = SPECS[version].align;
+  const align = alignPositions(version);
   for (let i = 0; i < align.length; i++) {
     for (let j = 0; j < align.length; j++) {
       if (
@@ -349,7 +373,10 @@ export function encodeQrMatrix(text: string): { modules: Uint8Array; size: numbe
 }
 
 export function renderQrCodeSvg(text: string, displayPx: number = 220): string {
-  const { modules, size } = encodeQrMatrix(text);
+  return matrixSvg(encodeQrMatrix(text), displayPx);
+}
+
+export function matrixSvg({ modules, size }: { modules: Uint8Array; size: number }, displayPx: number = 220): string {
   const quiet = 4;
   const viewSize = size + quiet * 2;
   let path = '';

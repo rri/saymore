@@ -26,8 +26,26 @@ test('pool log roundtrips and replays to the core state', () => {
   assert.equal(W.hex(st.pool), V.pool_id);
   const want = W.decodePoolState(b('pool_state'));
   assert.deepEqual(st, want);
-  assert.equal(W.votingKeys(st).length, 1, 'the suspended device no longer votes');
+  assert.equal(W.votingKeys(st).length, 2, 'the joined device votes; the suspended one doesn’t');
+  assert.equal(st.admits.length, 1, 'one admit is still unused');
   assert.equal(st.hubs[0].rec.addrs.join(','), '192.0.2.7,2001:db8::1');
+  const join = W.decodeOp(ops[6]);
+  assert.equal(join.body.kind.t, 'join');
+  assert.equal(join.sigs.length, 0);
+  const k = join.body.kind;
+  assert.ok(C.verify(k.key, W.TAG_JOIN, W.joinStatement(st.pool, k.admit, k.key, k.at), k.byKey));
+});
+
+test('merging logs keeps the longer one and moves joins across', () => {
+  const ops = W.decodeLog(b('pool_log'));
+  // Branch A: everything up to the join. Branch B: up to the admit, which A's join then uses.
+  const a = W.encodeLog(ops.slice(0, 7));
+  const bLog = W.encodeLog(ops.slice(0, 6));
+  assert.equal(W.hex(C.mergePool(a, bLog, 2000)), W.hex(a));
+  assert.equal(W.hex(C.mergePool(bLog, a, 2000)), W.hex(a));
+  const other = W.encodeLog([...ops.slice(0, 4)]);
+  assert.throws(() => C.mergePool(a, W.encodeLog(ops.slice(0, 1)).subarray(1), 2000));
+  assert.ok(C.mergePool(a, other, 2000).length >= a.length);
 });
 
 test('invites roundtrip and match the redeem token', () => {

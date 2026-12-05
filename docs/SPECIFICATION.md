@@ -41,6 +41,8 @@ op hash = BLAKE3(OpBody)          (signatures excluded, so co-signing doesn't ch
 | 5 Resolve | list of keys | exactly the recovery key, while a dispute exists |
 | 6 SetRecovery | key | quorum + the recovery key |
 | 7 HubRecord | hub record (§4) | exactly the hub key itself |
+| 8 Admit | key, expiry:u64 | quorum + the admit key; needs a recovery key |
+| 9 Join | key, admit key, t:u64, sig by admit[64], sig by key[64] | no op signatures (see below) |
 
 Rules:
 
@@ -54,8 +56,15 @@ Rules:
   7 days without a contest it becomes a removal. A contest turns it into a **dispute**: the target
   votes again, and no suspension by or of a disputed key is possible until `Resolve`.
 - A removed key's messages are accepted if signed less than 1 hour before its removal.
+- **Admit and join (D33).** `Admit` lets one device join later. A `Join` is valid if its admit
+  key is admitted and unused, `t` lies between the admit's `ts` and its expiry, and both the admit
+  key and the joining key sign `join statement = pool[32] admit[32] key[32] t:u64` under the tag
+  `saymore/join/1`. It adds the key as a voting device and uses up the admit. It carries no op
+  signatures, so it doesn't depend on the log's head.
 - **Fork choice** between two valid logs: the longer wins; at equal length, the lower op hash at
-  the first difference. (Interim rule.)
+  the first difference. (Interim rule.) **Merging** two logs keeps the winner and re-appends, in
+  order, every `Join` of the other whose admit the winner hasn't used (`ts` = max(head ts, `t`)).
+  Hubs and devices merge every log they receive with the one they hold.
 
 ## 3. Messages and conversations
 
@@ -128,11 +137,40 @@ padding. The fragment never reaches the server.
   tells the inviter's devices. With no inviter hub, `needs_reply` is set: the invitee registers the
   same token at *its* hubs, bound to the inviter's pool, and sends a reply with its tickets.
 - **Device invite:** the new device redeems, then proposes `AddKey(itself)`; the issuing device
-  co-signs automatically, other devices approve when quorum needs them.
+  co-signs automatically, other devices approve when quorum needs them. (Hubs still redeem these;
+  the app now links devices by fetching, §5.1.)
 - **Hub pairing:** `saymore-hub pair` prints a kind-3 invite signed by the hub key. The device sends
   `PAIR(token)`, then proposes `AddKey(hub, role hub)`; the hub adds its own signature (proof of
   possession) and, once applied, publishes its `HubRecord`.
 - **Private chat:** a kind-4 invite bound to one channel member's pool, sent in the channel.
+
+### 5.1 Fetching between a pool's devices (D32)
+
+A device shows an animated QR code; another reads it with its camera. Each QR code (version 15,
+EC level L, byte mode) carries one fountain frame:
+
+```
+Frame   = 0x78 session:u32 length:u32 index:u32 block      (block: 504 bytes, zero-padded)
+index < n : block = payload block `index`
+index ≥ n : block = XOR of a random half of the blocks (at most 1500), chosen by mulberry32
+            seeded with session ^ (index+1)·0x9e3779b1
+```
+
+The payload is `deflate-raw(body ‖ from key[32] ‖ sig[64])`, signed under `saymore/fetch/1`:
+
+```
+body = str("saymore-fetch/1") str(meta JSON) bytes(pool log) count bytes(log)* count bytes(message)*
+       count (bytes(hash) str(mime) bytes(data))* bytes(admit seed, or empty)
+```
+
+`meta` holds the sender's pool and key, the recent window (`since`), whether older messages or
+attachments were left out, the display name, contacts, conversation records, each message's
+status, proposals awaiting signatures, a WebRTC offer or answer, and (on a second fetch) what the
+sender fetched before. A receiver takes a payload only from an active device of its own pool,
+or, while joining, from a code with an admit seed. When a fetch's code carries an answer to the
+receiver's offer, the two devices connect directly (WebRTC, no ICE servers) and each sends a
+full payload over a data channel: `{"t":"payload","len":n}`, then 16 KB chunks, then
+`{"t":"results",…}`.
 
 ## 6. Frames
 

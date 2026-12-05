@@ -6,11 +6,11 @@
 // keys are active hubs of a pool that shares a conversation with this one (or its own pool),
 // plus the single hub named in an invite or pairing link while redeeming it.
 
-import { blake3, checkInvite, checkMessage, checkReply, checkRoster, compare, dmId, redeemToken, replayPool, replyMac, verify } from './core.ts';
+import { blake3, checkInvite, checkMessage, checkReply, checkRoster, compare, dmId, mergePool, redeemToken, replayPool, replyMac, verify } from './core.ts';
 import * as db from './db.ts';
 import * as F from './frames.ts';
 import { type ConnState, HubConn, type Me } from './hubconn.ts';
-import { type LockKind, type StoredKey, createKey, random, recoveryKey, signWith, unlock } from './keys.ts';
+import { type StoredKey, changePin as rewrapKey, createKey, importSeed, random, recoveryKey, signWith, unlock } from './keys.ts';
 import {
   type Bytes,
   type Content,
@@ -26,6 +26,7 @@ import {
   InviteKind,
   Role,
   TAG_INVITE,
+  TAG_JOIN,
   TAG_MSG,
   TAG_OP,
   TAG_REPLY,
@@ -51,6 +52,7 @@ import {
   inviteBody,
   isActive,
   isSuspended,
+  joinStatement,
   messageBody,
   quorum,
   replyBody,
@@ -66,8 +68,20 @@ export const GRACE_MS = 3600 * 1000;
 
 export interface Identity {
   stored: StoredKey;
+  /// Empty while a new device waits to join an identity (D33).
   pool: string;
   created: number;
+}
+/// Your display name, shown only on your own devices (D36).
+export interface Profile {
+  name: string;
+  ts: number;
+}
+/// What fetching from this device sends by camera (D32).
+export interface FetchSettings {
+  /// Recent conversations: weeks back, or 0 for everything.
+  weeks: 0 | 1 | 2 | 4;
+  attachments: boolean;
 }
 export interface Contact {
   pool: string;
@@ -115,6 +129,10 @@ export const app = {
   ready: false,
   storageError: '' as string,
   identity: null as Identity | null,
+  profile: { name: '', ts: 0 } as Profile,
+  fetchSettings: { weeks: 2, attachments: false } as FetchSettings,
+  /// Pool changes still waiting for other devices' signatures, offered when they fetch.
+  outgoing: [] as Op[],
   key: null as CryptoKey | null,
   pools: new Map<string, { log: Bytes; st: PoolState }>(),
   contacts: new Map<string, Contact>(),
@@ -196,6 +214,8 @@ export async function load(): Promise<void> {
     return;
   }
   app.identity = (await db.get<Identity>('kv', 'identity')) ?? null;
+  app.profile = (await db.get<Profile>('kv', 'profile')) ?? app.profile;
+  app.fetchSettings = { ...app.fetchSettings, ...((await db.get<FetchSettings>('kv', 'fetch-settings')) ?? {}) };
   app.issued = (await db.get<Issued[]>('kv', 'issued')) ?? [];
   for (const k of await db.keys('pools')) {
     const log = await db.get<Bytes>('pools', k);
@@ -218,7 +238,9 @@ export async function load(): Promise<void> {
 
 export const isLocked = (): boolean => !!app.identity && !app.key;
 
-export async function unlockApp(pin?: string): Promise<void> {
+export const hasPin = (): boolean => app.identity?.stored.lock === 'pin';
+
+export async function unlockApp(pin = ''): Promise<void> {
   app.key = await unlock(app.identity!.stored, pin);
   changed();
   void db.requestPersistence();
@@ -226,9 +248,46 @@ export async function unlockApp(pin?: string): Promise<void> {
   connectHubs();
 }
 
+/// Checks a PIN without changing anything (for confirming sensitive actions).
+export async function checkPin(pin: string): Promise<boolean> {
+  try {
+    await unlock(app.identity!.stored, pin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/// Sets, changes or (with an empty new PIN) removes the app lock (D37).
+export async function changePin(oldPin: string, newPin: string): Promise<void> {
+  const id = app.identity!;
+  let stored: StoredKey;
+  try {
+    stored = await rewrapKey(id.stored, oldPin, newPin);
+  } catch {
+    throw new Error('That PIN isn’t right.');
+  }
+  app.identity = { ...id, stored };
+  await db.put('kv', 'identity', app.identity);
+  changed();
+}
+
+export async function setDisplayName(name: string): Promise<void> {
+  app.profile = { name: name.trim().slice(0, 100), ts: Date.now() };
+  await db.put('kv', 'profile', app.profile);
+  scheduleSync();
+  changed();
+}
+
+export async function setFetchSettings(s: Partial<FetchSettings>): Promise<void> {
+  app.fetchSettings = { ...app.fetchSettings, ...s };
+  await db.put('kv', 'fetch-settings', app.fetchSettings);
+  changed();
+}
+
 /// Creates a new identity: a pool whose genesis key is this device.
-export async function createIdentity(lock: LockKind, pin?: string): Promise<void> {
-  const { stored, key } = await createKey(lock, pin);
+export async function createIdentity(pin: string, name: string): Promise<void> {
+  const { stored, key } = await createKey(pin);
   app.key = key;
   const pool = blake3(stored.pub);
   const body = { pool, prev: ZERO32, seq: 0, ts: Date.now(), kind: { t: 'genesis', key: stored.pub } as OpKind };
@@ -237,22 +296,26 @@ export async function createIdentity(lock: LockKind, pin?: string): Promise<void
   app.identity = { stored, pool: hex(pool), created: Date.now() };
   await db.put('kv', 'identity', app.identity);
   await setPoolLog(hex(pool), log);
+  if (name.trim()) await setDisplayName(name);
   void db.requestPersistence();
   changed();
 }
 
-/// Creates this device's key to join an existing pool (from a device invite).
-export async function createJoiningKey(lock: LockKind, pool: string, pin?: string): Promise<void> {
-  const { stored, key } = await createKey(lock, pin);
+/// Creates this device's key before it joins an identity by fetching from another device
+/// (D33): the pool is filled in when the link code is read.
+export async function createDeviceKey(pin: string, name: string): Promise<void> {
+  const { stored, key } = await createKey(pin);
   app.key = key;
-  app.identity = { stored, pool, created: Date.now() };
+  app.identity = { stored, pool: '', created: Date.now() };
   await db.put('kv', 'identity', app.identity);
+  if (name.trim()) await setDisplayName(name);
   void db.requestPersistence();
   changed();
 }
 
-/// Stores a pool log if it's valid and (for a known pool) preferred over the stored one.
-async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
+/// Stores a pool log if it's valid, merged with the stored one (fork choice plus joins moved
+/// across, D33). Returns whether anything changed.
+export async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
   let st: PoolState;
   try {
     st = replayPool(log);
@@ -261,7 +324,15 @@ async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
   }
   if (hex(st.pool) !== pool) return false;
   const cur = app.pools.get(pool);
-  if (cur && !preferLog(log, cur.log)) return false;
+  if (cur) {
+    try {
+      log = mergePool(cur.log, log);
+    } catch {
+      return false;
+    }
+    if (eq(log, cur.log)) return false;
+    st = replayPool(log);
+  }
   app.pools.set(pool, { log, st });
   await db.put('pools', pool, log);
   if (pool === app.identity?.pool) checkOwnStatus();
@@ -269,24 +340,9 @@ async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
   return true;
 }
 
-/// Fork choice, as pool::prefer: longer wins; at equal length, the lower hash at the first
-/// difference.
-function preferLog(a: Bytes, b: Bytes): boolean {
-  const la = decodeLog(a);
-  const lb = decodeLog(b);
-  if (la.length !== lb.length) return la.length > lb.length;
-  for (let i = 0; i < la.length; i++) {
-    const ha = blake3(encodeOpBody(decodeOp(la[i]).body));
-    const hb = blake3(encodeOpBody(decodeOp(lb[i]).body));
-    const c = compare(ha, hb);
-    if (c !== 0) return c < 0;
-  }
-  return false;
-}
-
 export function ownStatus(): 'ok' | 'joining' | 'suspended' | 'removed' {
   const st = myState();
-  if (!st || !app.identity) return 'joining';
+  if (!st || !app.identity?.pool) return 'joining';
   const pub = myPub();
   if (st.removed.some((r) => eq(r.key, pub))) return 'removed';
   if (isSuspended(st, pub)) return 'suspended';
@@ -307,7 +363,7 @@ export async function wipeDevice(reason: string): Promise<void> {
 }
 
 /// Whether a message author is acceptable at `ts` (PoolState::accepts_author).
-function acceptsAuthor(st: PoolState, key: Bytes, ts: number): boolean {
+export function acceptsAuthor(st: PoolState, key: Bytes, ts: number): boolean {
   const k = st.keys.find((i) => eq(i.key, key));
   if (k) return k.role !== Role.Recovery && !isSuspended(st, key);
   return st.removed.some((r) => eq(r.key, key) && r.role !== Role.Recovery && ts + GRACE_MS > r.ts);
@@ -340,16 +396,82 @@ async function submitOp(op: Op): Promise<void> {
   }
   if (ok) {
     await setPoolLog(myPool(), log);
-    for (const c of ownHubs()) c.send({ t: F.OPS, vals: [log] });
+    // Every connected hub that carries this pool's conversations needs its current state (to stop
+    // serving a suspended key at once), not only its own hubs: a pool may have none.
+    for (const c of app.hubs.values()) if (c.state === 'open') c.send({ t: F.OPS, vals: [log] });
   } else {
     for (const c of ownHubs()) c.send({ t: F.PROPOSE, vals: [encodeOp(op)] });
-    notify('Waiting for your other devices to approve this change.');
+    keepOutgoing(op);
+    notify(ownHubs().length ? 'Waiting for your other devices to approve this change.' : 'Approve this change on your other device: fetch from this one there.');
   }
+}
+
+/// Keeps a proposal for fetching devices to co-sign (merging signatures on the same change).
+function keepOutgoing(op: Op): void {
+  const h = hex(blake3(encodeOpBody(op.body)));
+  const cur = app.outgoing.find((o) => hex(blake3(encodeOpBody(o.body))) === h);
+  if (cur) for (const sg of op.sigs) if (!cur.sigs.some(([k]) => eq(k, sg[0]))) cur.sigs.push(sg);
+  if (!cur) app.outgoing.push(op);
+}
+
+/// Takes a proposal from another device (fetched or through a hub): applies it if it now has
+/// enough signatures, otherwise asks this device's user to approve it.
+export async function takeProposal(op: Op): Promise<void> {
+  if (hex(op.body.pool) !== myPool()) return;
+  const h = hex(blake3(encodeOpBody(op.body)));
+  const mine = app.outgoing.find((o) => hex(blake3(encodeOpBody(o.body))) === h);
+  const sigs = [...(mine?.sigs ?? []), ...op.sigs].filter((sg, i, all) => all.findIndex((x) => eq(x[0], sg[0])) === i);
+  const merged: Op = { body: op.body, sigs };
+  const cur = app.pools.get(myPool())!;
+  try {
+    const log = encodeLog([...decodeLog(cur.log), encodeOp(merged)]);
+    replayPool(log);
+    await setPoolLog(myPool(), log);
+    app.outgoing = app.outgoing.filter((o) => o !== mine);
+    app.proposals.delete(h);
+    for (const c of app.hubs.values()) if (c.state === 'open') c.send({ t: F.OPS, vals: [log] });
+    changed();
+    return;
+  } catch {
+    /* still short of signatures */
+  }
+  if (!sigs.some(([k]) => eq(k, myPub()))) app.proposals.set(h, { op: merged, token: '' });
+  else keepOutgoing(merged);
+  changed();
 }
 
 export async function setRecovery(code: string): Promise<void> {
   const r = await recoveryKey(code);
   await submitOp(await newOp({ t: 'recovery', key: r.pub }, [r]));
+}
+
+/// Lets one new device join by fetching from this one (D33): adds a one-time admit key, valid
+/// for 15 minutes, and returns its seed for the link code. Needs a recovery code first (D14).
+export async function createAdmit(): Promise<Bytes> {
+  const st = myState()!;
+  if (!st.recovery) throw new Error('needs-recovery');
+  const seed = random(32);
+  const ak = await importSeed(seed);
+  await submitOp(await newOp({ t: 'admit', key: ak.pub, expiry: Date.now() + 15 * 60_000 }, [ak]));
+  if (!myState()!.admits.some((a) => eq(a.key, ak.pub))) throw new Error('Approve the new device on your other device first.');
+  return seed;
+}
+
+/// Joins this new device to an identity from a fetched pool log and admit seed (D33).
+export async function joinWith(log: Bytes, seed: Bytes): Promise<void> {
+  const st = replayPool(log);
+  const ak = await importSeed(seed);
+  if (!st.admits.some((a) => eq(a.key, ak.pub))) throw new Error('This link code was already used or has expired. Show a new one.');
+  const t = Math.max(Date.now(), st.headTs);
+  const stmt = joinStatement(st.pool, ak.pub, myPub(), t);
+  const kind: OpKind = { t: 'join', key: myPub(), admit: ak.pub, at: t, byAdmit: await signWith(ak.key, TAG_JOIN, stmt), byKey: await sign(TAG_JOIN, stmt) };
+  const joined = encodeLog([...decodeLog(log), encodeOp({ body: { pool: st.pool, prev: st.head, seq: st.seq + 1, ts: t, kind }, sigs: [] })]);
+  replayPool(joined);
+  const pool = hex(st.pool);
+  app.identity = { ...app.identity!, pool };
+  await db.put('kv', 'identity', app.identity);
+  await setPoolLog(pool, joined);
+  changed();
 }
 
 export async function suspendKey(target: Bytes): Promise<void> {
@@ -380,6 +502,7 @@ export async function approveProposal(h: string): Promise<void> {
   if (!p.op.sigs.some(([k]) => eq(k, myPub()))) p.op.sigs.push([myPub(), await sign(TAG_OP, b)]);
   app.proposals.delete(h);
   for (const c of ownHubs()) c.send({ t: F.PROPOSE, vals: [encodeOp(p.op)] });
+  await takeProposal(p.op);
   changed();
 }
 export function rejectProposal(h: string): void {
@@ -391,6 +514,7 @@ export const describeOp = (op: Op): string => {
   const k = op.body.kind;
   if (k.t === 'add') return k.role === Role.Hub ? 'Add a hub to your identity' : 'Link a new device to your identity';
   if (k.t === 'recovery') return 'Set a new recovery code';
+  if (k.t === 'admit') return 'Link a new device to your identity';
   if (k.t === 'remove') return 'Remove a device';
   return 'Change your identity';
 };
@@ -631,7 +755,7 @@ async function onConv(c: HubConn, f: Frame): Promise<void> {
   connectHubs();
 }
 
-async function saveContact(ct: Contact, sync = true): Promise<void> {
+export async function saveContact(ct: Contact, sync = true): Promise<void> {
   app.contacts.set(ct.pool, ct);
   await db.put('contacts', ct.pool, ct);
   if (sync && ct.name !== 'New contact') scheduleSync();
@@ -643,8 +767,9 @@ export async function renameContact(pool: string, name: string): Promise<void> {
 }
 
 // ---- syncing names between this pool's own devices ---------------------------------------
-// Contact and channel names stay on the receiving side, but follow you to your other devices:
-// they travel as Sync messages in the pool's own conversation, which only its own hubs carry.
+// Contact and channel names stay on the receiving side, but follow you to your other devices,
+// with your display name (D36): they travel as Sync messages in the pool's own conversation,
+// which only its own hubs carry. Without a hub, devices fetch them from each other (fetch.ts).
 
 export const selfConvId = (): string => hex(dmId(unhex(myPool()), unhex(myPool())));
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -657,12 +782,12 @@ function scheduleSync(): void {
     for (const c of app.contacts.values()) if (c.name !== 'New contact') contacts[c.pool] = c.name;
     const channels: Record<string, string> = {};
     for (const c of app.convs.values()) if (c.kind === 2 && c.name) channels[c.id] = c.name;
-    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels })) });
+    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels, me: app.profile })) });
   }, 500);
 }
 
-async function applySync(data: Bytes): Promise<void> {
-  let v: { contacts?: Record<string, string>; channels?: Record<string, string> };
+export async function applySync(data: Bytes): Promise<void> {
+  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile };
   try {
     v = JSON.parse(new TextDecoder().decode(data));
   } catch {
@@ -677,8 +802,13 @@ async function applySync(data: Bytes): Promise<void> {
     const c = app.convs.get(id);
     if (c && typeof name === 'string' && c.name !== name) await saveConv({ ...c, name: name.slice(0, 100) });
   }
+  if (v.me && typeof v.me.name === 'string' && typeof v.me.ts === 'number' && v.me.ts > app.profile.ts) {
+    app.profile = { name: v.me.name.slice(0, 100), ts: v.me.ts };
+    await db.put('kv', 'profile', app.profile);
+    changed();
+  }
 }
-async function saveConv(c: Conv): Promise<void> {
+export async function saveConv(c: Conv): Promise<void> {
   app.convs.set(c.id, c);
   if (!app.msgs.has(c.id)) app.msgs.set(c.id, []);
   await db.put('convs', c.id, c);
@@ -695,35 +825,46 @@ export async function renameChannel(id: string, name: string): Promise<void> {
 async function onMessage(c: HubConn, convId: string, cursor: number, bytes: Bytes): Promise<void> {
   const conv = app.convs.get(convId);
   if (!conv) return;
+  conv.cursors[c.key] = Math.max(conv.cursors[c.key] ?? 0, cursor);
+  if (!(await ingestMessage(conv, bytes, { hub: c }))) await saveConv(conv);
+}
+
+/// Takes in a message that arrived from a hub, or was fetched from another of this pool's
+/// devices (`fetched`: its status and read flag there). Returns whether it was valid.
+export async function ingestMessage(conv: Conv, bytes: Bytes, from: { hub?: HubConn; fetched?: { status: Msg['status']; read?: boolean } }): Promise<boolean> {
+  const convId = conv.id;
   let id: string;
   let m: Message;
   try {
     id = hex(checkMessage(bytes));
     m = decodeMessage(bytes);
   } catch {
-    return;
+    return false;
   }
-  conv.cursors[c.key] = Math.max(conv.cursors[c.key] ?? 0, cursor);
   const pool = hex(m.pool);
   const st = app.pools.get(pool)?.st;
-  if (hex(m.conv) !== convId || !conv.members.includes(pool) || !st || !acceptsAuthor(st, m.author, m.ts)) {
-    await saveConv(conv);
-    return;
-  }
+  if (hex(m.conv) !== convId || !conv.members.includes(pool) || !st || !acceptsAuthor(st, m.author, m.ts)) return false;
+  const c = from.hub;
   const list = app.msgs.get(convId) ?? [];
   const existing = list.find((x) => x.id === id);
   if (existing) {
     const hubs = new Set(existing.hubs ?? []);
-    if (existing.status === 'pending' || !hubs.has(c.key)) {
-      if (existing.status === 'pending') existing.status = 'hub';
-      hubs.add(c.key);
+    const better = from.fetched && rank(from.fetched.status) > rank(existing.status);
+    if (existing.status === 'pending' || (c && !hubs.has(c.key)) || better || (from.fetched?.read && !existing.read)) {
+      if (existing.status === 'pending' && c) existing.status = 'hub';
+      if (better) existing.status = from.fetched!.status;
+      if (from.fetched?.read && !existing.read) {
+        existing.read = true;
+        conv.unread = Math.max(0, conv.unread - 1);
+      }
+      if (c) hubs.add(c.key);
       existing.hubs = [...hubs];
       await db.put('msgs', id, existing);
     }
     replicate(conv, existing);
   } else {
     const mine = pool === myPool();
-    const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool, status: mine ? 'hub' : 'received', hubs: [c.key] };
+    const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool, status: from.fetched?.status ?? (mine ? 'hub' : 'received'), hubs: c ? [c.key] : [], read: from.fetched?.read };
     replicate(conv, msg);
     list.push(msg);
     list.sort((a, b) => a.ts - b.ts);
@@ -743,15 +884,18 @@ async function onMessage(c: HubConn, convId: string, cursor: number, bytes: Byte
     } else if (c2.t === 'leave') {
       if (!conv.left.includes(pool)) conv.left.push(pool);
     } else if (!mine) {
-      conv.unread++;
+      if (!msg.read) conv.unread++;
       conv.last = Math.max(conv.last, m.ts);
-      queueReceipt(convId, id);
+      if (c) queueReceipt(convId, id);
     } else {
       conv.last = Math.max(conv.last, m.ts);
     }
   }
   await saveConv(conv);
+  return true;
 }
+
+const rank = (s: Msg['status']): number => ['pending', 'received', 'hub', 'delivered', 'read'].indexOf(s);
 
 /// Hands a message to the conversation's other hubs that don't have it yet, so every
 /// participant hub ends up with the full conversation (D8).
@@ -885,20 +1029,6 @@ export async function createContactInvite(note: string): Promise<string> {
   return `${linkBase()}#i=${b64url(encodeInvite(inv))}`;
 }
 
-/// Makes a device-link invite. A second voting device needs a recovery code first (D14).
-export async function createDeviceInvite(): Promise<string> {
-  const st = myState()!;
-  if (votingKeys(st).length >= 1 && !st.recovery) throw new Error('needs-recovery');
-  if (!ownTickets().length) throw new Error('Linking a device needs a hub, so your devices can reach each other.');
-  const secret = random(16);
-  const expiry = Date.now() + 3600 * 1000;
-  await issueAtHubs(redeemToken(secret), InviteKind.Device, expiry, ZERO32);
-  const inv = await signedInvite(InviteKind.Device, secret, expiry, ZERO32, false);
-  app.issued.push({ secret: hex(secret), kind: InviteKind.Device, note: '', created: Date.now(), expiry, needsReply: false, bound: '' });
-  await saveIssued();
-  return `${linkBase()}#i=${b64url(encodeInvite(inv))}`;
-}
-
 export function parseLink(text: string): { kind: 'i' | 'r' | 'h'; data: Bytes } | null {
   const m = text.trim().match(/#([irh])=([A-Za-z0-9_-]+)/) ?? text.trim().match(/^([irh])=([A-Za-z0-9_-]+)$/);
   if (!m) return null;
@@ -933,7 +1063,7 @@ export async function acceptContactInvite(inv: Invite, name: string): Promise<st
   if (pool === myPool()) throw new Error('This is your own invite.');
   if (inv.needsReply) {
     // The inviter has no hub: register the same secret at this pool's hubs and reply (§9.2).
-    if (!ownTickets().length) throw new Error('Neither of you has a hub, so you can’t connect yet. One of you needs to set one up.');
+    if (!ownTickets().length) throw new Error('needs-hub');
     await issueAtHubs(redeemToken(inv.secret), InviteKind.Contact, inv.expiry, inv.pool);
     await saveContact({ pool, name: name.trim() || 'New contact', added: Date.now() });
     const st = myState()!;
@@ -978,24 +1108,6 @@ export async function acceptReply(data: Bytes): Promise<void> {
   await saveIssued();
 }
 
-/// Joins this (new) device to the pool named in a device invite.
-export async function joinWithDeviceInvite(inv: Invite): Promise<void> {
-  const t = inv.tickets[0];
-  if (!t) throw new Error('This link has no hub.');
-  const c = await oneShotHub(t);
-  const p = waitFor(c, [F.REDEEMED, F.ERROR]);
-  c.send({ t: F.REDEEM, vals: [redeemToken(inv.secret), new Uint8Array()] });
-  const f = await p;
-  const log = f.vals[0] as Bytes;
-  const st = replayPool(log);
-  app.pools.set(hex(st.pool), { log, st });
-  await db.put('pools', hex(st.pool), log);
-  const body = { pool: st.pool, prev: st.head, seq: st.seq + 1, ts: Math.max(Date.now(), st.headTs), kind: { t: 'add', key: myPub(), role: Role.Device } as OpKind };
-  const sig = await sign(TAG_OP, encodeOpBody(body));
-  c.send({ t: F.PROPOSE, vals: [encodeOp({ body, sigs: [[myPub(), sig]] })] });
-  changed();
-}
-
 /// Pairs a hub with this pool (§9.4): the hub signs its own addition; this device supplies
 /// the quorum, collecting other devices' signatures through existing hubs when needed.
 export async function pairHub(inv: Invite): Promise<void> {
@@ -1026,7 +1138,7 @@ export async function pairHub(inv: Invite): Promise<void> {
 
 export async function createChannel(members: string[], name: string): Promise<string> {
   if (!ownTickets().length && !members.some((m) => ticketsOf(app.pools.get(m)?.st).length)) {
-    throw new Error('A channel needs at least one member with a hub.');
+    throw new Error('needs-hub');
   }
   const all = [...new Set([myPool(), ...members])].map(unhex).sort(compare);
   const ro: Omit<Roster, 'sig'> = { creator: unhex(myPool()), members: all, ts: Date.now(), nonce: random(16), signer: myPub() };

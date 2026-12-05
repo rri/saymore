@@ -33,7 +33,7 @@ A secure, private, minimal peer-to-peer app for text, images, audio and video, b
 - **P2. Only participants carry a conversation.** All communication is peer-to-peer and end-to-end encrypted. Packets travel only between devices and hubs belonging to the conversation's participants. There are no third-party relays, STUN, TURN, DHT or DNS.
 - **P3. The side channel carries the bootstrap.** Invites, plus replies when the invitee is the only one with a hub (§9), travel through channels people already use.
 - **P4. Nothing stays fresh.** Instances, addresses and keys are transient. The pool is the durable thing, kept alive by key rotation and by removing lost devices (§5).
-- **P5. Limits are visible.** Browser limits (no background activity on phones, no notifications, the hub being offline) are shown honestly in the UI.
+- **P5. Limits appear where they matter.** A limit (no hub, a hub offline, no notifications) is shown only where it stops what the user is doing, together with what they can do about it (§10.1).
 - **P6. Small and self-contained.** Minimal dependencies, a small web bundle, a single static hub binary, and an auditable core.
 
 ## 3. Platform facts this design rests on
@@ -76,7 +76,7 @@ The components:
 Unchanged in substance from the prototype. The details now live in the Rust core, which is shared by the WASM build and the hub.
 - **Pool ID** = BLAKE3(genesis key). Manifests are epoch-numbered and quorum-signed. Quorum is `min(floor(N/2)+1, 3)` over **voting keys that are not suspended**. Proof of possession is required for added keys. Fork choice: the most active key wins. Retired keys get a 1-hour grace window, then are forgotten.
 - **Keys never expire (D13).** Lost or stolen devices are handled by three mechanisms instead:
-  - **App lock.** A device's signing key can only be used after unlocking with a passkey (WebAuthn PRF unwraps the key) or a PIN. A stolen device is inert, and the key is non-extractable.
+  - **App lock (optional, D37).** With a PIN, a device's signing key can only be used after unlocking with it (PBKDF2 unwraps the key), so a stolen device is inert. Without one, the key is wrapped with a random key kept in the browser's storage. Either way the key is non-extractable once unwrapped.
   - **Suspend from any one device.** Any unlocked device of the pool can, on its own, sign a suspension of another key. It takes effect at once: hubs stop serving that key, and it stops counting toward quorum, so a two-device pool can still act. After a **7-day contest window** the suspension becomes a removal. If the suspended key signs an objection within the window, the pool is **in dispute**: neither side's suspensions take effect until the **recovery key** signs a resolution.
   - **Remote wipe.** A suspended or removed device that connects to any of the pool's hubs receives a signed order to erase its local data.
 - **Hub records.** A hub key also carries a signed **hub record**: its addresses (IPv4, IPv6, LAN), sticky UDP port and DTLS certificate fingerprint. Every participant checks hubs against it (§6.5). Hub keys are **restricted** (D5): they serve conversations and update their own hub record, but never vote and are not counted in quorum. Any device can suspend a hub, and quorum removes it.
@@ -209,10 +209,15 @@ For the conversations its pool is in, a hub:
 
 **Invites are single-use** (D9). A second use shows "This invite was already used — ask for a new one."
 
-### 9.3 Linking your own browser device
-- An existing device shows a QR code or link containing a device invite: the pool's hub tickets plus a one-time secret.
-- The new device opens it and connects to the hub. Through the hub, the existing device proposes the new key to the pool, which needs quorum, and the new device syncs.
-- With no hub, the app explains that a hub is needed (D1).
+### 9.3 Linking your own browser device and fetching between devices (D32, D33)
+- **With a hub,** your devices keep each other current through it, automatically: conversations, contacts, your display name and the names you gave contacts and channels.
+- **Without one, a device fetches from another by camera.** Fetching is one-way: the device that points its camera *pulls* from the one showing a code.
+  1. The showing device displays an animated QR code (fountain-coded, D35) carrying: the identity's log, contacts (with their logs, so their hubs are known), display name and names, conversations from the recent window (1, 2 or 4 weeks, or everything; default 2 weeks), optionally their attachments (default off), and a WebRTC offer.
+  2. The fetching device reads it with its camera (the back camera on a phone) and takes in what it got.
+  3. Optionally, the other device then fetches the same way in the other direction. That second fetch also carries the answer to the offer, so the two devices then try a **direct connection** (WebRTC on the local network, no third party) and fetch everything else both ways: older conversations and all attachments.
+  4. The result shows, for each device, a tick or a cross against Identity, Contacts, Recent conversations, Older conversations and Attachments.
+- **Linking a new device is a single fetch.** The existing device adds a one-time *admit* key to the identity (quorum-signed, expiring) and puts its private half in the code. The new device signs a *join* with it and its own new key, and adds itself. A join doesn't depend on the log's head, so when two copies of the log meet, whoever has both moves the join onto the preferred one (`pool::merge`). Until the new device's join reaches the old device or a hub, contacts' hubs learn of the new device from the new device itself.
+- A device may stay one-sided for good: it then works with what it fetched, and fetches again when the user wants.
 
 ### 9.4 Adding a hub
 1. On the server, run `saymore-hub init` once to create the key, certificate, port and mapping. The systemd service then runs it.
@@ -234,7 +239,6 @@ For the conversations its pool is in, a hub:
    - Last synced: the time.
 3. **No push notifications.**
    - In the app: an unread badge, the title and favicon, and a sound while open.
-   - Settings explain that messages are collected when the app opens.
 4. **Hubs** appear in Settings → Your hubs, showing:
    - status, reachability and when it was last confirmed;
    - address and port;
@@ -246,6 +250,19 @@ For the conversations its pool is in, a hub:
    - a lost device: suspend it from any other device; it is wiped if it reconnects;
    - a lost hub means `init --new` or a new machine plus pairing, and contacts need a fresh invite only if they hold no other ticket;
    - a disputed suspension: settled with the recovery key (D14).
+
+### 10.1 Interface principles
+
+From the first round of feedback on the running app:
+
+1. **Show, don't tell.** Don't describe how the app works; give people the way to get their job done. No explanatory paragraphs on screens where nothing is blocked.
+2. **Raise a limit only where it blocks the task**, with the action that removes it. "You need a hub" appears when someone tries to reach a person and neither side has one, not as a standing notice. Router ports come up when a hub turns out unreachable, not in its download instructions.
+3. **Only actionable text.** Remove notes nobody can act on (that the app can't notify while closed; the version number).
+4. **Name the user's job, in their terms.** "Set up this device", "Fetch from another device"; one-way transfers are *fetching*, not syncing.
+5. **Consistent controls.** Actions are buttons, not links, and buttons are centred. Every sub-page (Devices, Hubs) has a Back button to Settings.
+6. **Exact, plain data.** ISO dates (`2026-12-04`), the full identity hash, state as a bold value ("Recovery code: **not set**").
+7. **Optional where it's safe.** A PIN is optional; settings have defaults and live in Settings.
+8. **Identity first.** The brand (icon and wordmark) opens the app; who you are (picture, full hash, display name) opens Settings.
 
 ## 11. Distribution and code trust
 
@@ -279,7 +296,7 @@ For the conversations its pool is in, a hub:
 | S6 | Are non-extractable WebCrypto Ed25519 keys available on all targets? | A WASM keystore |
 | S7 | Can a str0m SFU forward media to Safari (H.264 versus VP8 codec choice)? | Pick one codec per call |
 | S8 | How big is the static musl hub? Which DTLS backend does str0m need (OpenSSL vendored statically, or pure Rust)? Does the systemd sandbox work as intended? | Tuning |
-| S9 | Is the WebAuthn PRF extension (passkey-derived key wrapping) available in Chrome, Firefox, Safari and iOS, including in home-screen apps? | PIN-based app lock on those platforms |
+| S9 | ~~Is the WebAuthn PRF extension (passkey-derived key wrapping) available everywhere?~~ Dropped: passkeys were removed (D37). | — |
 
 Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new identity to be created that **overwrites the existing one** (`web/src/storage.ts:24`, `web/src/state.ts:231`).
 
@@ -299,7 +316,7 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 
 | ID | Decision | Recommendation | Status |
 |---|---|---|---|
-| D1 | Strict hub rule, even for in-person contact and own-device sync | Strict | **decided: strict** |
+| D1 | Strict hub rule, even for in-person contact and own-device sync | Strict | **decided: strict between identities; revised 2026-12-05:** a pool's own devices may exchange data directly (camera fetch, local WebRTC), without any hub (D32). Hubs are needed only to talk to other identities, and one participant's hub is enough |
 | D2 | How content travels | Through hubs; direct when possible without a third party | **decided** |
 | D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd) |
 | D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **decided** |
@@ -311,8 +328,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D10 | Inviter-suggested name | No | **decided: no** |
 | D11 | Read receipts | Off by default, opt-in per contact | **decided** |
 | D12 | Private chat between channel members | Via a single-use invite sent in the channel | **decided**; the invite can be redeemed only by the named recipient's pool, so a channel hub that relays it can't use it |
-| D13 | Protecting against lost or stolen devices | (originally: leases) | **decided: no key expiry; app lock + suspend from any one device with a 7-day contest window + remote wipe** |
-| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked** |
+| D13 | Protecting against lost or stolen devices | (originally: leases) | **decided: no key expiry; app lock + suspend from any one device with a 7-day contest window + remote wipe.** App lock revised by D37 |
+| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked.** It can also be generated or regenerated any time in Settings → Devices (regenerating invalidates the old one, and asks for the PIN if there is one) |
 | D15 | iOS install before identity | Required | **decided: required** |
 | D16 | Wire encoding | Custom length-prefixed records | **decided** |
 | D17 | Signing and verification | Devices: non-extractable WebCrypto Ed25519 keys, `verify_strict` in WASM. Hub: `ed25519-dalek`. | **decided** |
@@ -330,6 +347,12 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D29 | Hub updates | `saymore-hub update` on demand, verified against the signed manifest; no automatic updates | **decided: automatic, verified** (a systemd timer) |
 | D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** |
 | D31 | Hub install mode | Root install (dedicated system account, system services), or also a rootless per-user install | **decided: root (sudo) only.** It works unchanged on atomic Fedora (checked on Kinoite 45); a rootless hub would run as the user and is not offered |
+| D32 | Keeping a pool's own devices current without a hub | Fetch by animated QR code, plus a direct local WebRTC connection when a second fetch completes it | **decided:** through own hubs automatically when there are any; otherwise *Fetch from another device* (§9.3). Recent window: 1, 2, 4 weeks or everything (default 2 weeks). Attachments over the code: setting, default off; over the direct connection: always. The result lists Identity, Contacts, Recent conversations, Older conversations and Attachments with a tick or cross per device |
+| D33 | Linking a device with a single fetch | Admit key in the code; the new device adds itself | **decided:** `Admit` (quorum, expiring, needs a recovery key) and `Join` (no op signatures; two head-independent statements) operations, and `pool::merge`, which moves joins onto the preferred branch. Known limit: someone who captures the admit key from the screen before it's used can join instead; they then appear in Devices and can be suspended |
+| D34 | QR decoder for the camera | Own, in the Rust WASM core | **decided: own, no dependencies** |
+| D35 | Fountain code for animated QR codes | Own LT code | **decided: own LT code. Implemented differently, for review:** a systematic random linear fountain code (one pass of plain blocks, then repair frames that each XOR a random half of the blocks, solved by Gaussian elimination). In tests, LT's sparse frames wasted about 26% of frames after a missed-frame first pass; this wastes under 5% |
+| D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Settings, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
+| D37 | App lock | Passkey or PIN | **decided: optional PIN only.** Passkeys removed. The PIN can be set, changed or removed in Settings |
 
 ## 16. Implementation status (2026-12-04)
 
@@ -339,7 +362,7 @@ implementation departs from the plan, and what still needs review or real-world 
 **Built and tested** (Rust tests, golden vectors shared with the web app, and browser tests in
 Chromium, Firefox and WebKit against a real hub):
 hub pairing; contact invites (single-use) and the reply flow for an inviter without a hub;
-device linking with the mandatory recovery code; suspension (immediate) and the
+device linking (by hub at first; by camera since 2026-12-05, below) with the mandatory recovery code; suspension (immediate) and the
 contest/dispute/resolve path in the core; messages with signed delivery receipts and opt-in read
 receipts; channels with fixed rosters, leaving, and private-chat invites bound to one member;
 attachments up to the hub's limit, checked against BLAKE3; direct 1:1 calls (STUN answered by
@@ -352,8 +375,8 @@ installer and verified daily updates; CI and the saymore.fyi deployment.
 hubs never announce loopback). S2 (many devices on one port, restarts) passed in the browser
 tests. S8: the static x86-64 hub is 5.3 MB; str0m's pure-Rust DTLS still pulls in `aws-lc` for
 certificate generation, which builds in Alpine. Still open, needing real devices or networks:
-S3 (router port mapping), S5 (iOS installed-app behaviour), S7 on Safari, S9 (passkey PRF on
-iOS).
+S3 (router port mapping), S5 (iOS installed-app behaviour), S7 on Safari. (S9 was dropped with
+passkeys, D37.)
 
 **Departures from the plan, for review:**
 
@@ -369,12 +392,21 @@ iOS).
    participant hub online at send time and fetched from whichever has them.
 4. **D19 release key:** CI signs the release manifest on every deploy, so the release key is a
    GitHub secret rather than an offline key.
-5. **Own-device name sync:** contact and channel names (still receiver-side) sync between a pool's
-   own devices through a `Sync` message kind in the pool's own conversation, carried only by its
-   own hubs. Not in the original plan.
+5. **Own-device name sync:** contact and channel names (still receiver-side) and the display name
+   (D36) sync between a pool's own devices through a `Sync` message kind in the pool's own
+   conversation, carried only by its own hubs; without one, devices fetch them (D32).
 6. **D13 remote wipe** happens on *removal*; a *suspended* device keeps its data so its owner can
    contest, but shows only the contest banner.
 7. **Hub settings** are changed with `saymore-hub set` on the machine; the app shows hub status and
    sets retention through `ADMIN`.
 8. The prototype's `DESIGN_DECISIONS.md` and `SECURITY_AUDIT.md` were removed (they described the
    prototype); SPECIFICATION and THREAT_MODEL were rewritten for this design.
+
+**Added 2026-12-05 (first feedback round):** the interface principles (§10.1); the icon and
+wordmark (`web/brand/`); an optional PIN with set, change and remove (D37; passkeys removed);
+the display name (D36); recovery codes generated or regenerated from Devices; hubs offered only
+where needed. Hubless own devices (D1 revised): linking by a single camera fetch (`Admit`/`Join`
+and `pool::merge`, D33), fetching both ways by animated QR code (D32), the QR reader in the WASM
+core (D34) and the fountain code (D35, implemented differently, see the register). The hub
+still redeems device invites; the app no longer makes them. Not yet tested on real phones: camera focus and frame rates for the animated code, and
+the direct connection across real home networks (mDNS host candidates).

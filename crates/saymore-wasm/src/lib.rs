@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod qr;
+
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -17,7 +19,7 @@ use saymore_core::attest::Attest;
 use saymore_core::crypto::{blake3, blake3_keyed, verify};
 use saymore_core::link::{Invite, Reply};
 use saymore_core::msg::{Message, Roster};
-use saymore_core::pool::{decode_log, replay};
+use saymore_core::pool::{decode_log, encode_log, merge, replay};
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -132,6 +134,47 @@ pub extern "C" fn saymore_pool_replay(ptr: *const u8, len: usize, now: u64) -> u
             .and_then(|ops| replay(&ops, now))
             .map(|s| set_result(s.encode())),
     )
+}
+
+/// Merges two logs of one pool (fork choice plus moved joins, D33). Input: length of the
+/// first log (u32 BE) ‖ first log ‖ second log. Result: the merged log.
+#[unsafe(no_mangle)]
+pub extern "C" fn saymore_pool_merge(ptr: *const u8, len: usize, now: u64) -> u32 {
+    let d = input(ptr, len);
+    if d.len() < 4 {
+        return saymore_core::Error::Truncated as u32;
+    }
+    let la = u32::from_be_bytes(d[..4].try_into().unwrap()) as usize;
+    if d.len() < 4 + la {
+        return saymore_core::Error::Truncated as u32;
+    }
+    code((|| {
+        let a = decode_log(&d[4..4 + la])?;
+        let b = decode_log(&d[4 + la..])?;
+        let (sa, sb) = (replay(&a, now)?, replay(&b, now)?);
+        if sa.pool != sb.pool {
+            return Err(saymore_core::Error::BadValue);
+        }
+        set_result(encode_log(&merge(&a, &b, now)?));
+        Ok(())
+    })())
+}
+
+/// Reads a QR code from a grayscale image (D34). Input: `w`×`h` bytes, one per pixel. Result:
+/// the code's payload. Returns 1 when no code could be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn saymore_qr_decode(ptr: *const u8, len: usize, w: u32, h: u32) -> u32 {
+    let (w, h) = (w as usize, h as usize);
+    if len < w * h {
+        return saymore_core::Error::Truncated as u32;
+    }
+    match qr::decode(w, h, input(ptr, len)) {
+        Some(d) => {
+            set_result(d);
+            0
+        }
+        None => 1,
+    }
 }
 
 /// Checks a message's encoding and signature. Result: its 32-byte ID.

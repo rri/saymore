@@ -13,7 +13,9 @@ use crate::crypto::{blake3, signing_input};
 use crate::frame::{self, Frame};
 use crate::link::{Addr, HubRecord, Invite, InviteKind, TAG_INVITE, Ticket};
 use crate::msg::{Content, Message, Roster, TAG_MSG, TAG_ROSTER, dm_id};
-use crate::pool::{Op, OpBody, OpKind, Role, TAG_OP, encode_log, pool_id, replay};
+use crate::pool::{
+    Op, OpBody, OpKind, Role, TAG_JOIN, TAG_OP, encode_log, join_statement, pool_id, replay,
+};
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -79,7 +81,38 @@ pub fn render() -> String {
         &[1, 2, 5],
     );
     add(&mut ops, 1004, OpKind::HubRecord(rec.clone()), &[5]);
-    add(&mut ops, 1005, OpKind::Suspend { target: pk(2) }, &[1]);
+    add(
+        &mut ops,
+        1005,
+        OpKind::Admit {
+            key: pk(6),
+            expiry: 5000,
+        },
+        &[1, 2, 6],
+    );
+    let js = join_statement(&pool_id(&pk(1)), &pk(6), &pk(7), 1006);
+    add(
+        &mut ops,
+        1006,
+        OpKind::Join {
+            key: pk(7),
+            admit: pk(6),
+            t: 1006,
+            by_admit: sign(6, TAG_JOIN, &js),
+            by_key: sign(7, TAG_JOIN, &js),
+        },
+        &[],
+    );
+    add(
+        &mut ops,
+        1007,
+        OpKind::Admit {
+            key: pk(8),
+            expiry: 9000,
+        },
+        &[1, 2, 8],
+    );
+    add(&mut ops, 1008, OpKind::Suspend { target: pk(2) }, &[1]);
     let st = replay(&ops, 2000).unwrap();
     out.push(("pool_log".into(), hex(&encode_log(&ops))));
     out.push(("pool_state".into(), hex(&st.encode())));

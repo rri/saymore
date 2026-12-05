@@ -128,6 +128,7 @@ export function signingInput(tag: string, body: Bytes): Bytes {
 
 // ---- tags ---------------------------------------------------------------------------------
 
+export const TAG_JOIN = 'saymore/join/1';
 export const TAG_OP = 'saymore/op/1';
 export const TAG_INVITE = 'saymore/invite/1';
 export const TAG_REPLY = 'saymore/reply/1';
@@ -233,7 +234,9 @@ export type OpKind =
   | { t: 'contest'; suspension: Bytes }
   | { t: 'resolve'; remove: Bytes[] }
   | { t: 'recovery'; key: Bytes }
-  | { t: 'hub'; rec: HubRecord };
+  | { t: 'hub'; rec: HubRecord }
+  | { t: 'admit'; key: Bytes; expiry: number }
+  | { t: 'join'; key: Bytes; admit: Bytes; at: number; byAdmit: Bytes; byKey: Bytes };
 
 export interface OpBody {
   pool: Bytes;
@@ -277,6 +280,12 @@ export function encodeOpBody(b: OpBody): Bytes {
       w.u8(7);
       writeHubRecord(w, k.rec);
       break;
+    case 'admit':
+      w.u8(8).fixed(k.key).u64(k.expiry);
+      break;
+    case 'join':
+      w.u8(9).fixed(k.key).fixed(k.admit).u64(k.at).fixed(k.byAdmit).fixed(k.byKey);
+      break;
   }
   return w.finish();
 }
@@ -316,6 +325,12 @@ export function decodeOpBody(buf: Bytes): OpBody {
       break;
     case 7:
       kind = { t: 'hub', rec: readHubRecord(r) };
+      break;
+    case 8:
+      kind = { t: 'admit', key: r.fixed(32), expiry: r.u64() };
+      break;
+    case 9:
+      kind = { t: 'join', key: r.fixed(32), admit: r.fixed(32), at: r.u64(), byAdmit: r.fixed(64), byKey: r.fixed(64) };
       break;
     default:
       throw new WireError('op kind');
@@ -375,6 +390,7 @@ export interface PoolState {
   suspensions: Suspension[];
   removed: { key: Bytes; role: Role; ts: number }[];
   hubs: { key: Bytes; rec: HubRecord }[];
+  admits: { key: Bytes; expiry: number; ts: number }[];
 }
 
 export function decodePoolState(buf: Bytes): PoolState {
@@ -392,8 +408,10 @@ export function decodePoolState(buf: Bytes): PoolState {
   for (let n = r.count(); n > 0; n--) removed.push({ key: r.fixed(32), role: r.u8() as Role, ts: r.u64() });
   const hubs: PoolState['hubs'] = [];
   for (let n = r.count(); n > 0; n--) hubs.push({ key: r.fixed(32), rec: readHubRecord(r) });
+  const admits: PoolState['admits'] = [];
+  for (let n = r.count(); n > 0; n--) admits.push({ key: r.fixed(32), expiry: r.u64(), ts: r.u64() });
   r.end();
-  return { pool, head, seq, headTs, keys, recovery, suspensions, removed, hubs };
+  return { pool, head, seq, headTs, keys, recovery, suspensions, removed, hubs, admits };
 }
 
 export const isSuspended = (st: PoolState, k: Bytes): boolean => st.suspensions.some((s) => !s.contested && eq(s.target, k));
@@ -629,3 +647,6 @@ export function decodeFrame(buf: Bytes): Frame {
   r.end();
   return { t, vals };
 }
+
+/// What an admit key and a joining key both sign for a join (D33; pool::join_statement).
+export const joinStatement = (pool: Bytes, admit: Bytes, key: Bytes, t: number): Bytes => new Writer().fixed(pool).fixed(admit).fixed(key).u64(t).finish();

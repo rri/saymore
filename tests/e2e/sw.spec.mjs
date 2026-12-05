@@ -19,7 +19,7 @@ test('a signed release installs and works offline; a tampered one does not insta
     site.close();
     await ctx.setOffline(true);
     await page.reload();
-    await expect(page.locator('h1')).toContainText('Welcome to saymore');
+    await expect(page.locator('.welcome .tagline')).toContainText('stay connected with family and friends');
     await ctx.close();
 
     // The same release with one byte of app.js changed: the manifest no longer matches.

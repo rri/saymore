@@ -12,6 +12,10 @@
 //!   votes again, and only the recovery key can resolve it.
 //! - A recovery key must exist before a second voting device is added (D14).
 //! - Keys added must sign the operation that adds them (proof of possession).
+//! - Linking by a single pull (D33): quorum can `Admit` a one-time key with an expiry. A new
+//!   device then `Join`s with that key: the join carries two head-independent statements (the
+//!   admit key and the new key each sign pool, admit key, new key and time), so any holder of a
+//!   join can re-append it onto another branch when two copies of the log meet (`merge`).
 
 use alloc::vec::Vec;
 
@@ -21,6 +25,7 @@ use crate::link::HubRecord;
 use crate::wire::{Reader, Writer};
 
 pub const TAG_OP: &str = "saymore/op/1";
+pub const TAG_JOIN: &str = "saymore/join/1";
 pub const SUSPEND_WINDOW_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Messages signed by a removed key are still accepted if signed this soon before removal
 /// settles.
@@ -46,14 +51,50 @@ impl Role {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum OpKind {
-    Genesis { key: Key },
-    AddKey { key: Key, role: Role },
-    RemoveKey { key: Key },
-    Suspend { target: Key },
-    Contest { suspension: Hash },
-    Resolve { remove: Vec<Key> },
-    SetRecovery { key: Key },
+    Genesis {
+        key: Key,
+    },
+    AddKey {
+        key: Key,
+        role: Role,
+    },
+    RemoveKey {
+        key: Key,
+    },
+    Suspend {
+        target: Key,
+    },
+    Contest {
+        suspension: Hash,
+    },
+    Resolve {
+        remove: Vec<Key>,
+    },
+    SetRecovery {
+        key: Key,
+    },
     HubRecord(HubRecord),
+    /// Lets one device join later with the key `key`'s holder's approval, until `expiry`.
+    Admit {
+        key: Key,
+        expiry: u64,
+    },
+    /// A device joins through an admit. Carries no op signatures: `by_admit` and `by_key` sign
+    /// `join_statement`, which doesn't depend on the log's head.
+    Join {
+        key: Key,
+        admit: Key,
+        t: u64,
+        by_admit: Sig,
+        by_key: Sig,
+    },
+}
+
+/// What the admit key and the joining key sign for a `Join`.
+pub fn join_statement(pool: &Hash, admit: &Key, key: &Key, t: u64) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.fixed(pool).fixed(admit).fixed(key).u64(t);
+    w.finish()
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -97,6 +138,20 @@ impl OpBody {
                 r.write(&mut w);
                 &mut w
             }
+            OpKind::Admit { key, expiry } => w.u8(8).fixed(key).u64(*expiry),
+            OpKind::Join {
+                key,
+                admit,
+                t,
+                by_admit,
+                by_key,
+            } => w
+                .u8(9)
+                .fixed(key)
+                .fixed(admit)
+                .u64(*t)
+                .fixed(by_admit)
+                .fixed(by_key),
         };
         w.finish()
     }
@@ -127,6 +182,17 @@ impl OpBody {
             }
             6 => OpKind::SetRecovery { key: r.fixed()? },
             7 => OpKind::HubRecord(HubRecord::read(r)?),
+            8 => OpKind::Admit {
+                key: r.fixed()?,
+                expiry: r.u64()?,
+            },
+            9 => OpKind::Join {
+                key: r.fixed()?,
+                admit: r.fixed()?,
+                t: r.u64()?,
+                by_admit: r.fixed()?,
+                by_key: r.fixed()?,
+            },
             _ => return Err(Error::BadValue),
         };
         Ok(OpBody {
@@ -228,6 +294,13 @@ pub struct Removed {
 }
 
 #[derive(Clone, PartialEq, Debug)]
+pub struct Admit {
+    pub key: Key,
+    pub expiry: u64,
+    pub ts: u64,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct PoolState {
     pub pool: Hash,
     pub head: Hash,
@@ -238,6 +311,8 @@ pub struct PoolState {
     pub suspensions: Vec<Suspension>,
     pub removed: Vec<Removed>,
     pub hubs: Vec<(Key, HubRecord)>,
+    /// Admits not yet used (D33).
+    pub admits: Vec<Admit>,
 }
 
 pub fn pool_id(genesis_key: &Key) -> Hash {
@@ -353,7 +428,13 @@ impl PoolState {
             return Err(Error::Backdated);
         }
         let body = b.encode();
-        check_sigs(op, &body)?;
+        if matches!(b.kind, OpKind::Join { .. }) {
+            if !op.sigs.is_empty() {
+                return Err(Error::BadSigners);
+            }
+        } else {
+            check_sigs(op, &body)?;
+        }
         let mut s = self.clone();
         s.settle(b.ts);
         let signer_is = |k: &Key| op.sigs.iter().any(|(sk, _)| sk == k);
@@ -361,6 +442,7 @@ impl PoolState {
             s.key(k).is_some()
                 || s.removed.iter().any(|r| &r.key == k)
                 || s.recovery.as_ref() == Some(k)
+                || s.admits.iter().any(|a| &a.key == k)
         };
         match &b.kind {
             OpKind::Genesis { .. } => return Err(Error::NotNext),
@@ -485,6 +567,54 @@ impl PoolState {
                 s.hubs.retain(|(h, _)| h != by);
                 s.hubs.push((*by, rec.clone()));
             }
+            OpKind::Admit { key, expiry } => {
+                if known(key) || *expiry <= b.ts {
+                    return Err(Error::BadValue);
+                }
+                if !signer_is(key) {
+                    return Err(Error::NoProofOfPossession);
+                }
+                only_signers(op, &s.voting(), Some(key))?;
+                if s.count_voting_signers(op, Some(key)) < s.quorum_excluding(None) {
+                    return Err(Error::NoQuorum);
+                }
+                if s.recovery.is_none() {
+                    return Err(Error::RecoveryRequired);
+                }
+                s.admits.push(Admit {
+                    key: *key,
+                    expiry: *expiry,
+                    ts: b.ts,
+                });
+            }
+            OpKind::Join {
+                key,
+                admit,
+                t,
+                by_admit,
+                by_key,
+            } => {
+                let Some(pos) = s.admits.iter().position(|a| &a.key == admit) else {
+                    return Err(Error::BadValue);
+                };
+                let a = &s.admits[pos];
+                if *t < a.ts || *t > a.expiry || known(key) {
+                    return Err(Error::BadValue);
+                }
+                let st = join_statement(&s.pool, admit, key, *t);
+                if !verify(admit, TAG_JOIN, &st, by_admit) {
+                    return Err(Error::BadSignature);
+                }
+                if !verify(key, TAG_JOIN, &st, by_key) {
+                    return Err(Error::NoProofOfPossession);
+                }
+                s.admits.remove(pos);
+                s.keys.push(KeyInfo {
+                    key: *key,
+                    role: Role::Device,
+                    added_ts: b.ts,
+                });
+            }
         }
         s.head = b.hash();
         s.seq = b.seq;
@@ -548,6 +678,7 @@ pub fn replay(ops: &[Op], now: u64) -> Result<PoolState, Error> {
         suspensions: Vec::new(),
         removed: Vec::new(),
         hubs: Vec::new(),
+        admits: Vec::new(),
     };
     for op in &ops[1..] {
         s = s.apply(op)?;
@@ -569,6 +700,40 @@ pub fn prefer<'a>(a: &'a [Op], b: &'a [Op]) -> &'a [Op] {
         }
     }
     a
+}
+
+/// Combines two valid logs of the same pool: the preferred one, plus every join from the other
+/// whose admit the preferred one hasn't used yet, re-appended in order (D33). Joins are the
+/// only operations anyone can move to another branch; others on the losing branch are dropped,
+/// and their authors redo them.
+pub fn merge(a: &[Op], b: &[Op], now: u64) -> Result<Vec<Op>, Error> {
+    let win = prefer(a, b);
+    let lose = if core::ptr::eq(win, a) { b } else { a };
+    let mut out = win.to_vec();
+    let mut st = replay(&out, now)?;
+    for op in lose {
+        let OpKind::Join { t, .. } = &op.body.kind else {
+            continue;
+        };
+        if out.iter().any(|o| o.body.kind == op.body.kind) {
+            continue;
+        }
+        let moved = Op {
+            body: OpBody {
+                pool: st.pool,
+                prev: st.head,
+                seq: st.seq + 1,
+                ts: core::cmp::max(st.head_ts, *t),
+                kind: op.body.kind.clone(),
+            },
+            sigs: Vec::new(),
+        };
+        if let Ok(next) = st.apply(&moved) {
+            st = next;
+            out.push(moved);
+        }
+    }
+    Ok(out)
 }
 
 impl PoolState {
@@ -603,6 +768,10 @@ impl PoolState {
         for (k, r) in &self.hubs {
             w.fixed(k);
             r.write(&mut w);
+        }
+        w.count(self.admits.len());
+        for a in &self.admits {
+            w.fixed(&a.key).u64(a.expiry).u64(a.ts);
         }
         w.finish()
     }

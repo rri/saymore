@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // End to end, with real browsers and a real hub: pairing a hub, inviting a contact (Chromium
-// and Firefox), messages and receipts, linking a second device with a recovery code,
-// suspension, a channel, an attachment, a call, and a contact with no hub of their own.
+// and Firefox), messages and receipts, a channel, an attachment, calls, and a contact with no hub
+// of their own. Linking devices by camera and suspension are in fetch.spec.mjs.
 import { test, expect, chromium, firefox } from '@playwright/test';
 import { serveDist, startHub } from './harness.mjs';
 
@@ -34,7 +34,7 @@ async function createIdentity(page, url = site.url) {
   await page.click('[data-step=create]');
   await page.fill('#pin1', '123456');
   await page.fill('#pin2', '123456');
-  await page.click('[data-action=create-pin]');
+  await page.click('[data-action=create-setup]');
   await expect(page.locator('.side')).toBeVisible();
 }
 
@@ -66,12 +66,14 @@ test('the whole flow', async () => {
   // Alice sets up and pairs her hub.
   const alice = await newUser('chromium');
   await createIdentity(alice);
-  await expect(alice.locator('.me')).toContainText('No hub yet');
   await paste(alice, hub.pair());
   await expect(alice.locator('.modal')).toContainText('Add this hub?');
   await alice.click('[data-action=pair]');
-  await expect(alice.locator('.me')).toContainText('1 hub');
-  expect(hub.status()).toContain('owner pool');
+  await expect.poll(() => hub.status()).toContain('owner pool');
+  await alice.click('.side [data-m=settings]');
+  await alice.click('.modal [data-m=hubs]');
+  await expect(alice.locator('.modal')).toContainText('online');
+  await alice.click('[data-action=close-modal]');
 
   // Alice invites Bob, who uses Firefox.
   const link = await invite(alice, 'Bob');
@@ -104,24 +106,6 @@ test('the whole flow', async () => {
   await alice.setInputFiles('#file', { name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment body') });
   await bob.locator('.file', { hasText: 'note.txt' }).click();
   await expect(bob.locator('a.file', { hasText: 'note.txt' })).toBeVisible();
-
-  // Alice links a second device; the recovery code comes first (D14).
-  await alice.click('[data-m=settings]');
-  await alice.click('[data-m=devices]');
-  await alice.click('[data-action=link-device]');
-  const code = (await alice.locator('.code').textContent()).trim();
-  await alice.fill('#rconfirm', code);
-  await alice.click('[data-action=confirm-recovery]');
-  const devLink = await alice.locator('.modal textarea').inputValue();
-  await alice.click('[data-action=close-modal]');
-  const alice2 = await newUser('chromium');
-  await alice2.goto(devLink);
-  await alice2.fill('#pin1', '654321');
-  await alice2.fill('#pin2', '654321');
-  await alice2.click('[data-action=join-pin]');
-  await expect(alice2.locator('.conv-item', { hasText: 'Bob' })).toBeVisible({ timeout: 60_000 });
-  await openConv(alice2, 'Bob');
-  await expect(alice2.locator('.msg', { hasText: 'hi alice' })).toBeVisible();
 
   // Alice invites Carol, then makes a channel with Bob and Carol.
   const carol = await newUser('chromium');
@@ -186,14 +170,6 @@ test('the whole flow', async () => {
   await sendText(dave, 'no hub, still here');
   await openConv(alice, 'Dave');
   await expect(alice.locator('.msg', { hasText: 'no hub, still here' })).toBeVisible();
-
-  // Alice suspends her second device; it stops being served at once (D13).
-  await alice.click('[data-m=settings]');
-  await alice.click('[data-m=devices]');
-  alice.once('dialog', (d) => d.accept());
-  await alice.locator('[data-action=suspend]').click();
-  await expect(alice2.locator('.banner.danger')).toContainText('suspended', { timeout: 60_000 });
-  await alice.click('[data-action=close-modal]');
 
   // The hub restarts on the same port with the same key: everyone reconnects with the tickets
   // they already hold, and messages flow again.

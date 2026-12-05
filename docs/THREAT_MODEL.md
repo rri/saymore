@@ -30,10 +30,17 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
 - **Integrity:** every message, roster, pool operation, invite and reply is Ed25519-signed and
   verified with strict verification in the same Rust code on devices (WASM) and hubs.
 - **The hub rule (D1):** devices connect only to hubs of participant pools; hubs serve only their
-  own pool's conversations to their participants.
-- **Device keys:** non-extractable WebCrypto keys, stored wrapped under an app-lock key (passkey
-  via WebAuthn PRF, or a PIN through PBKDF2-SHA256 with 600,000 rounds). A stolen, locked device
-  can't sign.
+  own pool's conversations to their participants. A pool's own devices may also exchange data
+  directly, by camera or a local WebRTC connection, with no third party.
+- **Device keys:** non-extractable WebCrypto keys, stored wrapped. With a PIN (D37), the wrapping
+  key comes from PBKDF2-SHA256 with 600,000 rounds, and a stolen, locked device can't sign.
+  Without a PIN, the wrapping key is stored beside the key, so anyone who can use the browser
+  profile can use the identity: the PIN is the user's choice.
+- **Fetching by camera (D32, D33):** an animated code is readable by any camera that sees the
+  screen, so whoever films it gets what it carries (identity, contacts, recent conversations).
+  A link code's admit key lets one device join within 15 minutes; someone who captures it first
+  joins instead, and then shows up in Devices, where it can be suspended. Fetched payloads are
+  signed by the sending device and accepted only from the receiver's own pool.
 - **Lost devices (D13):** any one device suspends another at once (hubs stop serving it; it stops
   voting); after 7 days it's removed and wipes itself if it connects again. A contested suspension
   is settled only by the offline recovery code (D14).
@@ -65,5 +72,5 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
   two people without hubs can't talk at all (accepted).
 - **Abuse:** anyone holding a valid ticket can open sessions at a hub until attestation fails; hubs
   cap sessions (512 by default) but have no rate limiting yet.
-- **iOS:** behaviour of installed web apps in the background, and passkey PRF support there, still
-  needs testing on real devices (spikes S5, S9).
+- **iOS:** behaviour of installed web apps in the background, and the camera inside them, still
+  need testing on real devices (spike S5).

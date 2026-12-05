@@ -15,7 +15,7 @@ saymore.fyi {
 	# Temporary, until the app and CI are ready: everything needs a password, except what a browser
 	# fetches without credentials to install the app. The user and bcrypt hash live only on the server,
 	# in /etc/caddy/saymore-password (root:caddy 640). Remove these lines to open the site.
-	@gated not path /manifest.webmanifest /icon.svg /icon-180.png
+	@gated not path /manifest.webmanifest /icon.svg /icon-app.svg /icon-180.png
 	basic_auth @gated {
 		import /etc/caddy/saymore-password
 	}
