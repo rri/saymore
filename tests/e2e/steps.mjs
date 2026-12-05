@@ -4,7 +4,13 @@ import { expect } from '@playwright/test';
 
 /// Back to the conversation list, from any screen.
 export async function home(page) {
-  while (!(await page.locator('.home-brand').isVisible())) await page.click('[data-action=back]');
+  await expect(page.locator('.home-brand').or(page.locator('[data-action=back]').first())).toBeVisible();
+  for (let i = 0; !(await page.locator('.home-brand').isVisible()); i++) {
+    if (i > 8 || !(await page.locator('[data-action=back]').isVisible())) throw new Error(`no way back to the conversations from: ${await page.locator('h1').allTextContents()}`);
+    await page.click('[data-action=back]', { timeout: 10_000 }).catch(async (e) => {
+      throw new Error(`${e.message}\n${(await page.locator('#app').innerHTML()).slice(0, 3000)}`);
+    });
+  }
 }
 
 /// Sets up a new identity on a fresh page (optionally opened from a link).

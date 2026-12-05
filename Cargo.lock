@@ -1568,6 +1568,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "saymore-probe"
+version = "0.2.0"
+
+[[package]]
 name = "saymore-wasm"
 version = "0.2.0"
 dependencies = [

@@ -3,11 +3,11 @@
 //! conversations (docs/PLAN.md §6). Run as a systemd service; manage with the subcommands below.
 
 mod calls;
+mod check;
 mod hub;
 mod identity;
-mod portmap;
+mod net;
 mod store;
-mod stun;
 mod update;
 
 use std::net::IpAddr;
@@ -23,24 +23,27 @@ use crate::store::Store;
 const USAGE: &str = "saymore-hub — the saymore hub daemon
 
 Usage:
-  saymore-hub init [--port PORT] [--new]   Create this hub's key, certificate and sticky UDP port.
+  saymore-hub check [--probe]              Check that this computer can host a hub: a public IPv6
+                                        address and route, UDP port 443 free, and (--probe)
+                                        packets from the internet arriving (the installer
+                                        runs this; it needs root for port 443).
+  saymore-hub init [--new]                 Create this hub's key and certificate.
                                         --new replaces an existing hub with a new one.
-  saymore-hub run [--bind IP]...           Run the hub (the systemd service does this).
+  saymore-hub run                          Run the hub (the systemd service does this). It listens
+                                        on UDP 443 at this computer's public IPv6 addresses.
   saymore-hub pair                         Print a one-time link (and QR code) that adds this hub
                                         to your identity pool. Valid for one hour.
   saymore-hub status                       Show the hub's address, port, owner pool and storage.
-  saymore-hub set KEY VALUE                Change a setting: addrs (comma-separated public
-                                        addresses), retention_days, max_attachment_mb,
-                                        upload_mbps, auto_update (on/off), portmap (on/off),
-                                        app_url.
+  saymore-hub set KEY VALUE                Change a setting: retention_days, max_attachment_mb,
+                                        upload_mbps, auto_update (on/off), app_url.
   saymore-hub update [--check]             Install the newest release verified against the signed
                                         release manifest (the update timer runs this).
-  saymore-hub unmap                        Ask the router to delete this hub's port mapping (the
-                                        uninstaller runs this after stopping the hub).
   saymore-hub version
 
 Environment:
   SAYMORE_HUB_DIR   data directory (default /var/lib/saymore-hub)
+
+For testing only: `init --port PORT` and `run --bind IP` use another port and given addresses.
 ";
 
 fn main() -> ExitCode {
@@ -52,7 +55,7 @@ fn main() -> ExitCode {
         Some("status") => status(),
         Some("set") => set(&args[1..]),
         Some("update") => update::run(args.iter().any(|a| a == "--check")),
-        Some("unmap") => unmap(),
+        Some("check") => check::run(&args[1..]),
         Some("version" | "--version" | "-V") => {
             println!("saymore-hub {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -86,7 +89,7 @@ fn init(args: &[String]) -> Result<(), String> {
                 .and_then(|p| p.parse().ok())
                 .ok_or("--port needs a number")?,
         ),
-        None => None,
+        None => Some(net::PORT),
     };
     let id = identity::init(&dir, &store, port, args.iter().any(|a| a == "--new"))?;
     println!(
@@ -191,26 +194,6 @@ fn pair() -> Result<(), String> {
     Ok(())
 }
 
-fn unmap() -> Result<(), String> {
-    let (dir, store) = open()?;
-    let id = identity::load(&dir, &store)?;
-    let done = portmap::unmap_port(id.port, &portmap::pcp_nonce(&id.key));
-    store.set_setting("portmap_method", "none")?;
-    if done.is_empty() {
-        println!(
-            "no router answered; no port mapping to delete (or delete UDP {} by hand)",
-            id.port
-        );
-    } else {
-        println!(
-            "router confirmed deletion of UDP {} ({})",
-            id.port,
-            done.join(", ")
-        );
-    }
-    Ok(())
-}
-
 fn status() -> Result<(), String> {
     let (dir, store) = open()?;
     let id = identity::load(&dir, &store)?;
@@ -221,12 +204,6 @@ fn status() -> Result<(), String> {
         store
             .setting("addrs_current")
             .unwrap_or_else(|| "(not yet known; is the service running?)".into())
-    );
-    println!(
-        "port mapping   {}",
-        store
-            .setting("portmap_method")
-            .unwrap_or_else(|| "none".into())
     );
     println!(
         "owner pool     {}",
@@ -257,12 +234,10 @@ fn set(args: &[String]) -> Result<(), String> {
         return Err("usage: saymore-hub set KEY VALUE".into());
     };
     const KEYS: &[&str] = &[
-        "addrs",
         "retention_days",
         "max_attachment_mb",
         "upload_mbps",
         "auto_update",
-        "portmap",
         "app_url",
         "max_sessions",
     ];

@@ -29,7 +29,7 @@ A secure, private, minimal peer-to-peer app for text, images, audio and video, b
 
 ## 2. Principles
 
-- **P1. saymore.fyi only distributes.** It serves the web app and the hub binaries as static files, and knows nothing about who talks to whom. It never receives link fragments, connection data or messages. Any domain serving the same signed bundle works the same, and no domain is critical once the app is installed.
+- **P1. saymore.fyi only distributes.** It serves the web app and the hub binaries as static files, plus one generic, stateless reachability probe used at hub setup (D39), and knows nothing about who talks to whom. It never receives link fragments, connection data or messages. Any domain serving the same signed bundle works the same, and no domain is critical once the app is installed.
 - **P2. Only participants carry a conversation.** All communication is peer-to-peer and end-to-end encrypted. Packets travel only between devices and hubs belonging to the conversation's participants. There are no third-party relays, STUN, TURN, DHT or DNS.
 - **P3. The side channel carries the bootstrap.** Invites, plus replies when the invitee is the only one with a hub (§9), travel through channels people already use.
 - **P4. Nothing stays fresh.** Instances, addresses and keys are transient. The pool is the durable thing, kept alive by key rotation and by removing lost devices (§5).
@@ -43,7 +43,7 @@ A secure, private, minimal peer-to-peer app for text, images, audio and video, b
 | F1 | `https://saymore.fyi` is a secure context everywhere. | Camera and microphone, WebCrypto (Ed25519), persistent storage, service workers, the Clipboard API and Web Share all work on every device. |
 | F2 | A browser can't listen for incoming connections, but it **can open a WebRTC connection to a server it knows**, using only the server's address, ICE credentials and certificate fingerprint. The browser builds the server's side of the connection setup itself, with no signaling (libp2p's "WebRTC-direct" does this, S1). | A device needs only a **ticket** to reach a hub. Browser-to-browser connections still need signaling, and the hub provides it. |
 | F3 | A native WebRTC stack can run as a lightweight ICE server (ICE-lite) and serve many connections on **one UDP port**, telling them apart by ICE username. It can accept any client certificate and check who the client is after the handshake. | The hub has a single sticky port, and devices it has never seen can connect, so invites only need to travel one way. |
-| F4 | A native process can talk to the home router directly (PCP, NAT-PMP, UPnP-IGD), learn its own public IPv4 address, map a port and open IPv6 pinholes. | Hubs become reachable automatically on many routers (S3). Elsewhere, setup prints router instructions. |
+| F4 | ~~A native process can talk to the home router (PCP, NAT-PMP, UPnP-IGD) and map a port.~~ **Revised (D3/D4, round 3):** at the scale of thousands of hubs, home routers often have mapping switched off, sit behind shared IPv4 (CGNAT) or double NAT, change IPv4 addresses, and block inbound IPv6 by default; a hub can't learn its own reachability from the inside. | Hubs are IPv6-only on UDP 443, and setup proves reachability before installing (D39). |
 | F5 | Home routers and mobile carriers drop unsolicited inbound packets. Outbound connections are let through and replies come back. | Browser devices always connect *out* to a hub. A hub must be reachable inbound: a mapped port, public IPv6, or a VPS. |
 | F6 | iOS suspends web apps in the background. Home-screen web apps keep storage separate from Safari's, and Safari tabs lose their storage after 7 days without use. | On iOS the app must be added to the Home Screen before an identity is created (D15). Links opened in Safari need a paste step into the installed app. |
 | F7 | Web Push needs Apple's, Google's or Mozilla's push servers. | There are no push notifications. Notifications only happen while the app is open. |
@@ -58,7 +58,7 @@ A secure, private, minimal peer-to-peer app for text, images, audio and video, b
   ┌────────────────────────────────────┐               ┌──────────────────┐
   │ saymore-hub (daemon, systemd)         │◀──── DTLS ────│ Phone PWA        │
   │  UDP :sticky port, ICE-lite, SFU   │◀──── DTLS ────│ Laptop PWA       │
-  │  store-and-forward, STUN for own   │               └──────────────────┘
+  │  store-and-forward, signaling for  │               └──────────────────┘
   │  participants                      │
   │ Phone PWA ──── DTLS ──▶ hub        │   Side channel: invite → (reply ← only if
   │ Laptop PWA ─── DTLS ──▶ hub        │   the invitee alone has a hub)
@@ -102,23 +102,30 @@ A device never sends anything for a conversation to any other hub, and a hub ref
 - **Storage:** D27 (recommended: SQLite, statically linked) for messages, receipts, rosters and manifests. Attachments are kept as files named by their BLAKE3 hash.
 - **No web UI and no HTTP listener.** Setup is a few CLI commands. Day-to-day management happens in the normal app, from any of the owner's devices, over an attested connection.
 
-### 6.3 Address and sticky port
-- `saymore-hub init` creates the hub key and DTLS certificate and picks a UDP port (random high port, or `--port`). All three are saved and **reused on every restart.**
-- Reachability, in order:
-  1. a public IPv6 address, opening a pinhole through PCP where the router supports it;
-  2. an IPv4 port mapping through PCP, NAT-PMP or UPnP-IGD, renewed periodically;
-  3. a manual mapping, with router instructions printed;
-  4. a publicly addressed host such as a VPS.
+### 6.3 Address, port and setup (D3, D4, D39, D40)
+- **One endpoint:** the hub listens on **UDP port 443** at the computer's stable public **IPv6** addresses (global unicast, not temporary privacy addresses). No IPv4, no port mapping, no other port, no DNS names, no STUN.
+- **Setup proves it works, or fails and names the gap** (D39). The installer checks, in order:
+  1. a stable public IPv6 address and a default IPv6 route;
+  2. UDP 443 free;
+  3. the machine's own firewall: it opens UDP 443 in firewalld or ufw and records what it opened;
+  4. packets from the internet arrive: saymore.fyi's generic probe sends one datagram with a random nonce to the address (see below).
 
-  The public IPv4 address comes from the router's own answer to the mapping request. No STUN.
-- A hub is confirmed reachable only after a device on another network has connected. Its status shows when that last happened.
-- **If the port becomes unavailable** (bind fails, or the mapping is refused for good), the hub stops and asks for `saymore-hub init --new`. That creates a **new hub**: new key, new port, new hub record. The pool's devices suspend and then remove the old hub record. Devices that are connected pick up the new tickets; offline contacts with no other ticket need a fresh invite.
-- If only the IP address changes, with the same key and port, the hub publishes an updated record to every device it can reach. Devices also remember every address they have seen and try each one.
+  If a check fails, it says what's missing ("Allow incoming UDP port 443 to this computer in your router's IPv6 firewall"), undoes what it changed and installs nothing. After setup there is no verification during use.
+- **The probe** (`saymore-probe` at `https://saymore.fyi/probe`) is generic: given an IPv6 address, port and nonce, it sends `saymore-probe/1 NONCE` three times. It only probes the /64 the request comes from, keeps an in-memory per-network rate limit cleared every minute, and writes and stores nothing: it can't tell hub installs apart from anything else, and learns nothing about devices, links or contacts.
+- **Addresses change** (a provider renumbers): the hub checks every minute, listens on new addresses, keeps answering on old ones while the system still holds them, and publishes a new hub record. Contacts learn it automatically (D40):
+  1. everyone connected gets the new log at once;
+  2. the hub connects out to each contact's hubs (participants' hubs, so the hub rule holds) and hands over its log, which they store and pass to their devices;
+  3. a device that connects to any hub states which log versions it holds, and the hub returns newer ones, so updates spread through every hub two parties share;
+  4. a device whose hub stops answering learns the new address from any other hub it reaches, and reconnects at once.
+
+  What remains: a contact with no hub, whose only path was your one hub, offline during the change, has no way left to reach you; their app says so ("ask for a new invite").
+- 1:1 conversations are registered at both people's hubs by their own devices (`DM` frame), so both hubs carry them (D8) and take each other's address updates.
+- **If the port becomes unavailable**, the hub can't start, and the installer's checks say why.
 
 ### 6.4 Tickets and connecting
 - A **ticket** contains:
-  - the hub's addresses;
-  - the sticky port;
+  - the hub's IPv6 addresses;
+  - the port (443);
   - the DTLS fingerprint;
   - ICE credentials;
   - an access secret: the invite secret for a new contact, or the per-pool secret for known devices.
@@ -134,7 +141,7 @@ For the conversations its pool is in, a hub:
 - **Fans out channel messages** to members' devices that are connected to it.
 - **Forwards call media** as an SFU, for participants connected to it.
 - **Syncs** with the other participant hubs of the same conversation (D8).
-- **Signals and reflects for direct paths (D2).** It answers address-discovery (STUN) requests from its participants' devices on its port, and passes along connection setup between them, so two devices can try a direct connection. When a direct path fails, it relays their already-encrypted traffic, as a TURN-style relay for its own participants only (D30). The DTLS session stays end-to-end between the devices.
+- **Signals direct paths (D2).** It passes along connection setup between its participants' devices, so two devices can try a direct connection over their IPv6 addresses (no STUN, D4). When a direct path fails, it relays their already-encrypted traffic, as a TURN-style relay for its own participants only (D30). The DTLS session stays end-to-end between the devices.
 - **Enforces the rule:** it accepts and forwards only for conversations its pool is in, and only to and from their participants.
 
 ## 7. Transport and security
@@ -299,8 +306,8 @@ From the second round:
 |---|---|---|
 | S1 | Can Chrome, Firefox, desktop Safari and **iOS Safari** connect to a str0m ICE-lite hub using only a ticket (connection setup built locally, no signaling)? | Fatal to one-way tickets. Fallback: a signaling step through the side channel. |
 | S2 | Does a single UDP port reliably handle many devices, including after a hub restart? | Sessions are tracked differently |
-| S3 | How well do PCP, NAT-PMP and UPnP work on common home routers, and do IPv6 pinholes open? | More manual setup |
-| S4 | Does STUN from the hub plus device-to-device setup work for the direct path? | Media goes through the hub (SFU) only |
+| S3 | ~~How well do PCP, NAT-PMP and UPnP work on home routers?~~ Dropped: no port mapping (D4, round 3). | — |
+| S4 | Do direct device-to-device calls work over IPv6 host candidates alone (no STUN)? | Media goes through the hub (SFU) only |
 | S5 | iOS home-screen app: does storage persist? Do connections recover after backgrounding? How does it handle links? | UX adjustments |
 | S6 | Are non-extractable WebCrypto Ed25519 keys available on all targets? | A WASM keystore |
 | S7 | Can a str0m SFU forward media to Safari (H.264 versus VP8 codec choice)? | Pick one codec per call |
@@ -327,8 +334,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 |---|---|---|---|
 | D1 | Strict hub rule, even for in-person contact and own-device sync | Strict | **decided: strict between identities; revised 2026-12-05:** a pool's own devices may exchange data directly (camera fetch, local WebRTC), without any hub (D32). Hubs are needed only to talk to other identities, and one participant's hub is enough |
 | D2 | How content travels | Through hubs; direct when possible without a third party | **decided** |
-| D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd) |
-| D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **decided** |
+| D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd). **Round 3:** hubs are IPv6-only, on UDP 443 |
+| D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **revised in round 3:** no port mapping and no fallbacks; IPv6 only, UDP 443, and setup proves reachability (D39) |
 | D5 | Hub key rights | Restricted: cannot vote on pool changes, can be removed by quorum | **decided: restricted** |
 | D6 | Channel roster changes | Admins sign changes; the creator is the first admin; anyone may leave | **decided: the roster is fixed at creation and can never grow; members may only leave themselves, and nobody can remove others; the channel is dissolved when everyone has left** |
 | D7 | Hub retention and history | Full history of own conversations; undelivered messages kept 30 days; new members get history from when they join | **decided: full history; each hub sets its own retention; the default is no expiry** |
@@ -363,6 +370,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Settings, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
 | D37 | App lock | Passkey or PIN | **decided: optional PIN only (round 1); revised in round 2: no PIN at all.** Each device may turn on its own device lock (Face ID, fingerprint, screen lock) through a passkey with the PRF extension, which encrypts the key. The switch is per device and shown only where the device has a built-in unlock that supports PRF; it's off by default. Older PIN-locked devices are converted at their next unlock |
 | D38 | Hub firewall | Open the port or print the command | **decided: the installer opens the hub's UDP port** in firewalld (default and active zones) or ufw, records what it opened, and the uninstaller closes exactly that |
+| D39 | Hub setup | Check the environment; fail with the gap named | **decided:** checks 1–4 (§6.3), the last by saymore.fyi's generic, stateless probe; installation rolls back on any failure |
+| D40 | Address updates for contacts | Push, hub-to-hub delivery, newer-log replies, rediscovery | **decided:** the four paths in §6.3; 1:1 conversations registered at both people's hubs |
 
 ## 16. Implementation status (2026-12-04)
 
@@ -420,3 +429,9 @@ and `pool::merge`, D33), fetching both ways by animated QR code (D32), the QR re
 core (D34) and the fountain code (D35, implemented differently, see the register). The hub
 still redeems device invites; the app no longer makes them. Not yet tested on real phones: camera focus and frame rates for the animated code, and
 the direct connection across real home networks (mDNS host candidates).
+
+**Round 3 (2026-12-05):** hubs are IPv6-only on UDP 443 with no port mapping or STUN; the
+installer proves reachability before installing, using saymore.fyi's generic probe
+(`crates/saymore-probe`, D39); address changes reach contacts through four paths, including
+hub-to-hub delivery (D40). This also fixed a gap in D8: a 1:1 conversation was never registered
+at the second person's hub, which therefore didn't carry it; devices now register it (`DM`).

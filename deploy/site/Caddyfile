@@ -1,5 +1,6 @@
 # Added to /etc/caddy/Caddyfile on saymore.fyi.
-# Static files only (D26). No access log: Caddy logs requests only when asked to (P1).
+# Static files (D26), plus the generic reachability probe (D39). No access log: Caddy logs
+# requests only when asked to (P1).
 saymore.fyi {
 	root * /mnt/data/saymore/www/current
 	encode zstd gzip
@@ -15,7 +16,7 @@ saymore.fyi {
 	# Temporary, until the app and CI are ready: everything needs a password, except what a browser
 	# fetches without credentials to install the app. The user and bcrypt hash live only on the server,
 	# in /etc/caddy/saymore-password (root:caddy 640). Remove these lines to open the site.
-	@gated not path /manifest.webmanifest /icon.svg /icon-app.svg /icon-180.png
+	@gated not path /manifest.webmanifest /icon.svg /icon-app.svg /icon-180.png /probe
 	basic_auth @gated {
 		import /etc/caddy/saymore-password
 	}
@@ -23,6 +24,11 @@ saymore.fyi {
 	# update is noticed; everything else is fingerprinted by the signed manifest.
 	@revalidate path / /index.html /sw.js /releases/manifest
 	header @revalidate Cache-Control "no-cache"
+	# The probe (saymore-probe, deploy/site/saymore-probe.service) sends one datagram to the requester's
+	# own network and stores nothing. Caddy passes the client's address in X-Forwarded-For.
+	handle /probe {
+		reverse_proxy 127.0.0.1:8471
+	}
 	file_server
 }
 

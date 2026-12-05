@@ -37,6 +37,12 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
   stolen, locked device can't sign. Without it, the wrapping key is stored beside the key, so
   anyone who can use the browser profile can use the identity. The lock is offered only where
   the device's unlock supports PRF.
+- **The setup probe (D39):** saymore.fyi learns, at hub setup, that some IPv6 address asked to be
+  probed on some port, as any web server learns its visitors' addresses. The probe is generic,
+  writes and stores nothing, probes only the requester's own /64, and never sees keys, pools,
+  devices or contacts.
+- **Hub-to-hub delivery (D40):** a hub connects only to the hubs of pools it shares a
+  conversation with (participants), carrying its own pool log, which those hubs already hold.
 - **Fetching by camera (D32, D33):** an animated code is readable by any camera that sees the
   screen, so whoever films it gets what it carries (identity, contacts, recent conversations).
   A link code's admit key lets one device join within 15 minutes; someone who captures it first

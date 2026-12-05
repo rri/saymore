@@ -84,7 +84,6 @@ paths | sed 's/^/  /'
 extra=$(owned)
 [ -n "$extra" ] && echo "$extra" | sed 's/^/  (owned by the hub account) /'
 [ -n "$uid$gid" ] && echo "  the system account and group $USER_NAME"
-echo "  the router's port mapping for the hub, if the router answers"
 [ -s "$DATA/firewall" ] && echo "  the firewall rules the installer added: $(awk '{print $1, $2, $3 "/udp"}' "$DATA/firewall" | tr '\n' ';')"
 echo
 FIREWALL=$(cat "$DATA/firewall" 2>/dev/null || true)
@@ -101,10 +100,6 @@ for u in saymore-hub-update.timer saymore-hub-update.service saymore-hub.service
 	systemctl disable --now "$u" >/dev/null 2>&1 || true
 done
 
-if [ -x "$BIN" ] && [ -f "$DATA/hub.key" ] && [ -n "$uid" ]; then
-	step "deleting the router's port mapping"
-	timeout 60 runuser -u "$USER_NAME" -- env SAYMORE_HUB_DIR="$DATA" "$BIN" unmap 2>&1 | sed 's/^/  /' || true
-fi
 
 if [ -n "$FIREWALL" ]; then
 	step "closing the hub's port in the firewall"

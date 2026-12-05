@@ -158,6 +158,7 @@ const nav = (label: string, go: string, sub = ''): string =>
 
 /// A pointer is pressed: re-rendering now would replace the element under it and lose the tap.
 let pressed = false;
+let lastHtml = '';
 let deferred = false;
 
 export function render(): void {
@@ -166,6 +167,11 @@ export function render(): void {
     return;
   }
   const r = root();
+  // Background events (frames from hubs, timers) often change nothing visible: keep the page as
+  // it is, so nothing under the user's finger is replaced.
+  const html = view() + notices();
+  if (html === lastHtml && r.dataset.screen === screenKey()) return;
+  lastHtml = html;
   const focused = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
   const keep = focused?.id ? { id: focused.id, start: focused.selectionStart, end: focused.selectionEnd } : null;
   // Typed-in values survive re-rendering on the same screen (read-only fields are regenerated).
@@ -179,7 +185,7 @@ export function render(): void {
     }
   }
   const scroll = document.getElementById('body')?.scrollTop ?? 0;
-  r.innerHTML = view() + notices();
+  r.innerHTML = html;
   r.dataset.screen = screenKey();
   for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
     if (el.readOnly) continue;
@@ -557,23 +563,12 @@ function prefs(): string {
   });
 }
 
-/// Whether an address is reachable only inside its own network (RFC 1918, CGNAT, link-local, ULA).
-const localOnly = (ip: string): boolean => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|fe80:|f[cd])/i.test(ip);
-
-/// Where a hub has no public IPv4 address, what to do about it (shown only in context).
-function reachHint(addrs: string[], port: number): string {
-  if (addrs.some((a) => a.includes('.') && !localOnly(a))) return '';
-  const lan = addrs.find((a) => a.includes('.'));
-  const v6 = addrs.some((a) => a.includes(':') && !localOnly(a));
-  return `<p class="note">Your router didn’t open this hub’s port by itself, so outside your home network it can be reached ${v6 ? 'only over IPv6, if your router lets it through' : 'not at all'}. In your router’s settings, forward <b>UDP port ${port}</b>${lan ? ` to <b>${esc(lan)}</b>` : ''}.</p>`;
-}
-
 function pairScreen(inv: Invite): string {
   const t = inv.tickets[0];
   const addrs = t?.rec.addrs ?? [];
   return frame({
     title: 'Add this hub?',
-    body: `<p>This adds the hub at <b>${esc(addrs.join(', '))}</b> (port ${t?.rec.port}) to your identity. It will carry your conversations and hold messages while your devices are offline.</p>${t ? reachHint(addrs, t.rec.port) : ''}`,
+    body: `<p>This adds the hub at <b>${esc(addrs.join(', '))}</b> (port ${t?.rec.port}) to your identity. It will carry your conversations and hold messages while your devices are offline.</p>`,
     footer: btn('Add hub', 'pair', '', 'primary'),
   });
 }
@@ -587,8 +582,7 @@ function hubs(why?: string): string {
       const s = A.hubState(k);
       const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
       return `<li class="hub"><p><b>${esc(h.rec.addrs.join(', '))}</b> port ${h.rec.port} <span class="dot ${s === 'open' ? 'on' : ''}"></span> ${s === 'open' ? 'online' : 'offline'}</p>
-        ${adm ? `<p class="sub">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')} · mapping: ${esc(adm.portmap_method ?? '')}</p>` : ''}
-        ${adm?.last_external ? '' : reachHint(h.rec.addrs, h.rec.port)}
+        ${adm ? `<p class="sub">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')}</p>` : ''}
         ${adm ? `<label>Keep history (days, 0 = forever)<input id="ret-${k}" value="${esc(adm.retention_days || '0')}"></label>` : ''}
         <div class="pair-row">${adm ? btn('Save', 'hub-save', `data-key="${k}"`) : s === 'open' ? btn('Details', 'hub-admin', `data-key="${k}"`) : ''}${btn('Remove', 'hub-remove', `data-key="${k}"`, 'danger')}</div></li>`;
     })

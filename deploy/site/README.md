@@ -28,6 +28,15 @@ app. The user is `saymore`; the bcrypt hash is only on the server, in `/etc/cadd
 - Remove it: delete the `@gated` and `basic_auth` lines from the Caddyfile here and on the server,
   then delete `/etc/caddy/saymore-password` and reload Caddy.
 
+## The probe service (D39)
+
+`saymore-probe` (`crates/saymore-probe`) answers `https://saymore.fyi/probe` for hub installers. It runs
+as `saymore-probe.service` (DynamicUser, sandboxed, no state), behind the `handle /probe` block in
+the Caddyfile, which also exempts it from the temporary password. Install or update it as root:
+build the static binary (`cargo build --release -p saymore-probe` in Alpine), then
+`install -m 755 saymore-probe /usr/local/bin/ && install -m 644 saymore-probe.service /etc/systemd/system/
+&& systemctl daemon-reload && systemctl enable --now saymore-probe`. CI doesn't deploy it.
+
 ## How a deploy works
 
 1. CI checks formatting, Clippy and every Rust test; type-checks the web app; runs the unit tests

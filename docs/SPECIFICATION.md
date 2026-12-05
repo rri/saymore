@@ -100,7 +100,10 @@ HubRecord = count Addr* port:u16 str(ufrag) str(pwd) fp[32]     (fp = SHA-256 of
 Ticket    = hub key[32] HubRecord
 ```
 
-A hub listens on one sticky UDP port as an **ICE-lite** WebRTC endpoint that accepts any DTLS
+Hubs announce only stable global IPv6 addresses and port 443 (D3, D4); the `ipv4` form remains
+for tests on machines without IPv6.
+
+A hub listens on UDP port 443 as an **ICE-lite** WebRTC endpoint that accepts any DTLS
 client certificate. A browser connects with a ticket alone: it creates an offer with one data
 channel, then sets as the remote answer an SDP built from the ticket (`a=ice-lite`, the ticket's
 ufrag/pwd, `a=fingerprint:sha-256 …`, `a=setup:passive`, one host candidate per address).
@@ -172,6 +175,22 @@ receiver's offer, the two devices connect directly (WebRTC, no ICE servers) and 
 full payload over a data channel: `{"t":"payload","len":n}`, then 16 KB chunks, then
 `{"t":"results",…}`.
 
+### 5.2 Address updates (D40)
+
+A hub whose addresses change publishes a new `HubRecord` op. It then connects, as a client, to
+each active hub of each contact pool, sends `HELLO(attest by the hub key, own pool log)`, and
+closes once the contact hub answers `WELCOME` (the contact hub merges the log, stores it as a
+related pool's, and sends it to its connected devices). Retries every 10 minutes for a week.
+A hub that receives `OPS` (or a member's `HELLO`) carrying an older log than the one it holds
+answers `OPS_AT` with its own. Devices register each 1:1 conversation at their own hubs with
+`DM(peer pool log)`.
+
+### 5.3 Hub setup probe (D39)
+
+`GET https://saymore.fyi/probe?addr=IPV6&port=N&nonce=HEX32` makes `saymore-probe` send the datagram
+`saymore-probe/1 NONCE` three times to `[addr]:port`. Only addresses in the requester's own /64
+are probed (403 otherwise); a few requests per /64 per minute (429). Nothing is logged or stored.
+
 ## 6. Frames
 
 Data-channel frames are `type:u8 count (0 u64 | 1 bytes)*` (not signed; signed records travel
@@ -185,8 +204,8 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   don't have it; hubs dedupe by message id.
 - **Attachments** are uploaded in 64 KiB chunks and checked against their BLAKE3 hash when
   complete; downloads are checked again by the device.
-- **Calls:** 1:1 calls first try a direct device-to-device connection, with STUN answered by the
-  hub (only for its participants' addresses) and the offer/answer relayed with `SIGNAL`; otherwise,
+- **Calls:** 1:1 calls first try a direct device-to-device connection over IPv6 host candidates
+  (no STUN), with the offer/answer relayed with `SIGNAL`; otherwise,
   and for channels, each device opens a call connection to the hub's SFU (`CALL_JOIN`, then
   renegotiation through `CALL_SDP`/`CALL_ANSWER`) on the same UDP port.
 

@@ -32,6 +32,13 @@ export function lanIp() {
   throw new Error('no LAN address');
 }
 
+/// This machine's global IPv6 addresses (hubs are IPv6-only, D3).
+export function globalIpv6() {
+  const out = [];
+  for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) if (a.family === 'IPv6' && /^[23]/.test(a.address)) out.push(a.address);
+  return [...new Set(out)];
+}
+
 /// A temporary directory that is removed when the test process exits.
 const temps = [];
 process.once('exit', () => temps.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -41,13 +48,13 @@ export function tempDir(prefix) {
   return dir;
 }
 
-export async function startHub(appUrl, name = 'hub') {
+export async function startHub(appUrl, name = 'hub', bind = lanIp()) {
   const dir = tempDir(name);
   const env = { ...process.env, SAYMORE_HUB_DIR: dir };
   const port = 30000 + Math.floor(Math.random() * 20000);
   execFileSync(HUB, ['init', '--port', String(port)], { env });
   execFileSync(HUB, ['set', 'app_url', appUrl], { env });
-  const proc = spawn(HUB, ['run', '--bind', lanIp()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(HUB, ['run', '--bind', bind], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   proc.stdout.on('data', (d) => (log += d));
   proc.stderr.on('data', (d) => (log += d));
@@ -67,18 +74,21 @@ export async function startHub(appUrl, name = 'hub') {
     pair: () => execFileSync(HUB, ['pair'], { env }).toString().match(/(\S+#h=\S+)/)[1],
     status: () => execFileSync(HUB, ['status'], { env }).toString(),
     stop: () => current.kill('SIGTERM'),
-    /// Stops the hub and starts it again from the same data: same key, port and tickets.
-    restart: async () => {
+    /// Stops the hub and starts it again from the same data: same key, port and tickets. With
+    /// `bind`, on another address (the hub's address changes).
+    restart: async (bind = lanIp()) => {
       current.kill('SIGTERM');
       await new Promise((r) => current.once('exit', r));
-      current = await startExisting(dir, env);
+      current = await startExisting(dir, env, bind);
+      current.stdout.on('data', (d) => (log += d));
+      current.stderr.on('data', (d) => (log += d));
     },
     log: () => log,
   };
 }
 
-async function startExisting(dir, env) {
-  const proc = spawn(HUB, ['run', '--bind', lanIp()], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+async function startExisting(dir, env, bind) {
+  const proc = spawn(HUB, ['run', '--bind', bind], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((r) => proc.stdout.once('data', r));
   return proc;
 }

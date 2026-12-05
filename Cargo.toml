@@ -4,6 +4,7 @@ members = [
   "crates/saymore-core",
   "crates/saymore-wasm",
   "crates/saymore-hub",
+  "crates/saymore-probe",
 ]
 
 [workspace.package]

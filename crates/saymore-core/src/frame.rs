@@ -52,6 +52,10 @@ pub const CALL_ANSWER: u8 = 16;
 /// `[]`: keepalive; the hub answers `PONG`. A device that hears nothing reconnects (a hub
 /// that restarted has no session for it, though ICE still answers).
 pub const PING: u8 = 17;
+/// `[peer pool log]`: carry the 1:1 conversation with this pool too (own devices only). A
+/// conversation's hub learns of it this way, so both people's hubs carry it (D8) and take the
+/// other's address updates (D40).
+pub const DM: u8 = 18;
 
 // Hub → client.
 /// `[hub attest, hub pool log, conv list, participant logs...]`

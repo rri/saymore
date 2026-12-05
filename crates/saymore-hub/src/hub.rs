@@ -9,10 +9,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use str0m::channel::{ChannelData, ChannelId};
+use str0m::channel::{ChannelConfig, ChannelData, ChannelId};
 use str0m::config::Fingerprint;
 use str0m::ice::StunMessage;
 use str0m::net::{Protocol, Receive};
@@ -28,7 +27,7 @@ use saymore_core::pool::{
 
 use crate::calls::Calls;
 use crate::identity::{Identity, random};
-use crate::portmap::{self, Mapping};
+use crate::net;
 use crate::store::{Conv, Store, hex};
 
 pub fn now_ms() -> u64 {
@@ -70,13 +69,34 @@ pub struct Hub {
     sockets: Vec<UdpSocket>,
     provider: Arc<str0m::config::CryptoProvider>,
     pub sessions: HashMap<SocketAddr, Session>,
-    mapping: Option<Mapping>,
-    portmap_rx: Option<Receiver<Option<Mapping>>>,
-    next_portmap: Instant,
     next_daily: Instant,
+    next_addr_check: Instant,
+    /// Outbound connections that hand this pool's updated log to contacts' hubs (D40).
+    couriers: Vec<Courier>,
+    /// Contact hubs still owed the current log: hub key → (addresses, port, fingerprint, ICE
+    /// credentials, next attempt, give up at).
+    owed: HashMap<Key, Owed>,
     pub calls: Calls,
     /// Bound to addresses given on the command line: announce exactly those.
     explicit_bind: bool,
+}
+
+/// A delivery of this pool's log to one contact hub.
+struct Courier {
+    rtc: Rtc,
+    hub: Key,
+    target: SocketAddr,
+    fp: [u8; 32],
+    chan: Option<ChannelId>,
+    sent: bool,
+    created: Instant,
+}
+
+#[derive(Clone)]
+struct Owed {
+    rec: HubRecord,
+    next: Instant,
+    until: Instant,
 }
 
 fn ip_of(a: &Addr) -> IpAddr {
@@ -93,6 +113,22 @@ fn addr_of(ip: &IpAddr) -> Addr {
     }
 }
 
+/// Binds the hub's UDP socket on one address (IPv6-only for IPv6, so a v6 socket never also
+/// takes v4 traffic).
+pub fn bind_udp(ip: IpAddr, port: u16) -> Result<UdpSocket, String> {
+    let s = UdpSocket::bind(SocketAddr::new(ip, port)).map_err(|e| {
+        if e.kind() == ErrorKind::AddrInUse {
+            format!("UDP port {port} on {ip} is in use by another program; a hub needs it to itself.")
+        } else if e.kind() == ErrorKind::PermissionDenied {
+            format!("not allowed to use UDP port {port} on {ip} (the service needs CAP_NET_BIND_SERVICE)")
+        } else {
+            format!("UDP port {port} on {ip} is unavailable: {e}")
+        }
+    })?;
+    s.set_nonblocking(true).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
 pub fn parse_hash(s: &str) -> Option<Hash> {
     if s.len() != 64 {
         return None;
@@ -106,26 +142,20 @@ pub fn parse_hash(s: &str) -> Option<Hash> {
 
 impl Hub {
     pub fn new(id: Identity, store: Store, bind: &[IpAddr]) -> Result<Hub, String> {
-        let mut ips: Vec<IpAddr> = bind.to_vec();
+        let ips: Vec<IpAddr> = if bind.is_empty() {
+            net::global_ipv6()
+                .iter()
+                .map(|v| IpAddr::V6(v.addr))
+                .collect()
+        } else {
+            bind.to_vec()
+        };
         if ips.is_empty() {
-            if let Some(gw) = portmap::gateway()
-                && let Some(lan) = portmap::local_addr_towards(gw.into())
-            {
-                ips.push(lan);
-            }
-            for a in portmap::global_ipv6() {
-                ips.push(a.into());
-            }
-        }
-        if ips.is_empty() {
-            return Err("no network address to listen on (pass --bind)".into());
+            return Err("this computer has no public IPv6 address, and a hub needs one. `saymore-hub check` explains what's missing.".into());
         }
         let mut sockets = vec![];
         for ip in &ips {
-            let s = UdpSocket::bind(SocketAddr::new(*ip, id.port))
-                .map_err(|e| format!("UDP port {} on {ip} is unavailable: {e}. Free it, or create a new hub with `saymore-hub init --new`.", id.port))?;
-            s.set_nonblocking(true).map_err(|e| e.to_string())?;
-            sockets.push(s);
+            sockets.push(bind_udp(*ip, id.port)?);
         }
         let provider = Arc::new(str0m::crypto::from_feature_flags());
         let calls = Calls::new();
@@ -135,19 +165,14 @@ impl Hub {
             sockets,
             provider,
             sessions: HashMap::new(),
-            mapping: None,
-            portmap_rx: None,
-            next_portmap: Instant::now(),
             next_daily: Instant::now(),
+            next_addr_check: Instant::now() + Duration::from_secs(60),
+            couriers: vec![],
+            owed: HashMap::new(),
             calls,
             explicit_bind: !bind.is_empty(),
         };
-        if bind.is_empty() && hub.store.setting("portmap").as_deref() != Some("off") {
-            hub.start_portmap();
-        } else {
-            hub.next_portmap = Instant::now() + Duration::from_secs(3600 * 24 * 365);
-            hub.refresh_addresses();
-        }
+        hub.refresh_addresses();
         Ok(hub)
     }
 
@@ -158,50 +183,55 @@ impl Hub {
             .collect()
     }
 
-    fn start_portmap(&mut self) {
-        let (tx, rx) = channel();
-        let port = self.id.port;
-        let nonce = portmap::pcp_nonce(&self.id.key);
-        std::thread::spawn(move || {
-            let _ = tx.send(portmap::map_port(port, &nonce));
-        });
-        self.portmap_rx = Some(rx);
-        self.next_portmap = Instant::now() + Duration::from_secs(portmap::LIFETIME_S as u64 / 2);
-    }
-
-    /// Recomputes the hub's addresses and publishes a new hub record if they changed.
-    fn refresh_addresses(&mut self) {
-        let manual: Vec<IpAddr> = self
-            .store
-            .setting("addrs")
-            .map(|s| s.split(',').filter_map(|a| a.trim().parse().ok()).collect())
-            .unwrap_or_default();
-        let mut addrs = if self.explicit_bind {
-            manual.clone()
-        } else {
-            portmap::addresses(self.mapping.as_ref(), &manual)
-        };
-        for s in self.local_addrs() {
-            let ip = s.ip();
-            if !ip.is_loopback() && !ip.is_unspecified() && !addrs.contains(&ip) {
-                addrs.push(ip);
+    /// Follows the system's IPv6 addresses: listens on new ones, keeps listening on deprecated
+    /// ones while the system still has them (so devices with older tickets still reach the hub
+    /// and learn the new record), and stops on ones that are gone.
+    fn follow_addresses(&mut self) {
+        let want: Vec<IpAddr> = net::global_ipv6()
+            .iter()
+            .map(|v| IpAddr::V6(v.addr))
+            .collect();
+        let have: Vec<IpAddr> = self.local_addrs().iter().map(|a| a.ip()).collect();
+        let before = self.sockets.len();
+        self.sockets
+            .retain(|s| s.local_addr().is_ok_and(|a| want.contains(&a.ip())));
+        let mut changed = before != self.sockets.len();
+        for ip in want.iter().filter(|ip| !have.contains(ip)) {
+            match bind_udp(*ip, self.id.port) {
+                Ok(s) => {
+                    println!("listening on {}", SocketAddr::new(*ip, self.id.port));
+                    self.sockets.push(s);
+                    changed = true;
+                }
+                Err(e) => eprintln!("{e}"),
             }
         }
-        // Tests bind to loopback only; record it last so a ticket is still usable locally.
-        if addrs.is_empty() {
-            addrs = self.local_addrs().iter().map(|s| s.ip()).collect();
+        if changed {
+            self.refresh_addresses();
         }
+    }
+
+    /// Recomputes the announced addresses and publishes a new hub record if they changed.
+    fn refresh_addresses(&mut self) {
+        let addrs: Vec<IpAddr> = if self.explicit_bind {
+            // Tests bind to given addresses (loopback included) and announce exactly those.
+            self.local_addrs()
+                .iter()
+                .map(|s| s.ip())
+                .filter(|ip| !ip.is_unspecified())
+                .collect()
+        } else {
+            net::announce().into_iter().map(IpAddr::V6).collect()
+        };
         let text = addrs
             .iter()
             .map(|a| a.to_string())
             .collect::<Vec<_>>()
             .join(",");
         let _ = self.store.set_setting("addrs_current", &text);
-        let _ = self.store.set_setting(
-            "portmap_method",
-            self.mapping.as_ref().map(|m| m.method).unwrap_or("none"),
-        );
-        self.publish_hub_record();
+        if self.publish_hub_record() {
+            self.owe_contacts();
+        }
     }
 
     pub fn hub_record(&self) -> HubRecord {
@@ -253,16 +283,197 @@ impl Hub {
     }
 
     /// Appends a hub record operation (signed by the hub key) if the published one is stale.
-    fn publish_hub_record(&mut self) {
+    /// Returns whether it published one that replaced an earlier record.
+    fn publish_hub_record(&mut self) -> bool {
         let Some((owner, st)) = self.serving() else {
-            return;
+            return false;
         };
         let rec = self.hub_record();
-        if st.hub_record(&self.id.key) == Some(&rec) {
-            return;
+        let earlier = st.hub_record(&self.id.key).cloned();
+        if earlier.as_ref() == Some(&rec) {
+            return false;
         }
         let op = self.sign_op(&st, OpKind::HubRecord(rec));
-        self.append_op(&owner, op);
+        self.append_op(&owner, op) && earlier.is_some()
+    }
+
+    // ---- Address updates for contacts (D40) -------------------------------------------
+
+    /// Owes the current log to every hub of every contact pool: they store it and pass it on
+    /// to their devices, so contacts learn this hub's new address even if they were offline.
+    fn owe_contacts(&mut self) {
+        let Some((owner, _)) = self.serving() else {
+            return;
+        };
+        let now = Instant::now();
+        for pool in self.store.related_pools(&owner) {
+            if pool == owner {
+                continue;
+            }
+            let Some(st) = self.pool_state(&pool) else {
+                continue;
+            };
+            for (key, rec) in &st.hubs {
+                if st.is_active(key, Role::Hub) {
+                    self.owed.insert(
+                        *key,
+                        Owed {
+                            rec: rec.clone(),
+                            next: now,
+                            until: now + Duration::from_secs(7 * 86_400),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Starts deliveries that are due, one courier per owed hub at a time.
+    fn dispatch_couriers(&mut self) {
+        let now = Instant::now();
+        self.owed.retain(|_, o| o.until > now);
+        let due: Vec<(Key, HubRecord)> = self
+            .owed
+            .iter()
+            .filter(|(k, o)| o.next <= now && !self.couriers.iter().any(|c| &c.hub == *k))
+            .map(|(k, o)| (*k, o.rec.clone()))
+            .collect();
+        for (key, rec) in due {
+            if let Some(o) = self.owed.get_mut(&key) {
+                o.next = now + Duration::from_secs(600);
+            }
+            // Contact hubs are IPv6 (D3); tests may use other addresses on the same family.
+            let Some((local, target)) = rec.addrs.iter().find_map(|a| {
+                let ip = ip_of(a);
+                let sock = self
+                    .local_addrs()
+                    .into_iter()
+                    .find(|l| l.is_ipv6() == ip.is_ipv6())?;
+                Some((sock, SocketAddr::new(ip, rec.port)))
+            }) else {
+                continue;
+            };
+            self.couriers
+                .push(self.new_courier(local, target, key, &rec));
+        }
+    }
+
+    fn new_courier(
+        &self,
+        local: SocketAddr,
+        target: SocketAddr,
+        hub: Key,
+        rec: &HubRecord,
+    ) -> Courier {
+        let mut rtc = Rtc::builder()
+            .set_dtls_cert(self.id.cert.clone())
+            .set_crypto_provider(self.provider.clone())
+            .set_local_ice_credentials(IceCreds {
+                ufrag: crate::identity::random_ice(16),
+                pass: crate::identity::random_ice(32),
+            })
+            .build(Instant::now());
+        rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+        rtc.add_remote_candidate(Candidate::host(target, "udp").unwrap());
+        let mut api = rtc.direct_api();
+        api.set_remote_ice_credentials(IceCreds {
+            ufrag: rec.ufrag.clone(),
+            pass: rec.pwd.clone(),
+        });
+        api.set_ice_controlling(true);
+        api.set_remote_fingerprint(Fingerprint {
+            hash_func: "sha-256".into(),
+            bytes: rec.fp.to_vec(),
+        });
+        let _ = api.start_dtls(true);
+        api.start_sctp(true);
+        api.create_data_channel(ChannelConfig {
+            label: "saymore".into(),
+            ..Default::default()
+        });
+        Courier {
+            rtc,
+            hub,
+            target,
+            fp: rec.fp,
+            chan: None,
+            sent: false,
+            created: Instant::now(),
+        }
+    }
+
+    /// Drives the couriers: on an open channel, a hello carrying this pool's log (the contact
+    /// hub merges it and tells its devices); then the delivery is done.
+    fn poll_couriers(&mut self) -> bool {
+        let now = Instant::now();
+        let mut busy = false;
+        let owner_log = self.owner().and_then(|o| self.store.pool_log(&o));
+        let pool = self.owner().unwrap_or([0; 32]);
+        let mut delivered = vec![];
+        for i in 0..self.couriers.len() {
+            let c = &mut self.couriers[i];
+            let _ = c.rtc.handle_input(Input::Timeout(now));
+            loop {
+                match c.rtc.poll_output() {
+                    Ok(Output::Timeout(_)) => break,
+                    Ok(Output::Transmit(t)) => {
+                        busy = true;
+                        if let Some(sock) = self
+                            .sockets
+                            .iter()
+                            .find(|x| x.local_addr().ok() == Some(t.source))
+                        {
+                            let _ = sock.send_to(&t.contents, t.destination);
+                        }
+                    }
+                    Ok(Output::Event(Event::ChannelOpen(id, _))) => {
+                        busy = true;
+                        c.chan = Some(id);
+                    }
+                    Ok(Output::Event(Event::ChannelData(d))) => {
+                        // The contact hub's welcome: it has merged the log.
+                        if Frame::decode(&d.data).is_ok_and(|f| f.t == frame::WELCOME) {
+                            delivered.push(c.hub);
+                        }
+                    }
+                    Ok(Output::Event(_)) => {}
+                    Err(_) => {
+                        c.rtc.disconnect();
+                        break;
+                    }
+                }
+            }
+            if let (Some(id), false, Some(log)) = (c.chan, c.sent, owner_log.as_ref()) {
+                let mut a = Attest {
+                    key: self.id.key,
+                    pool,
+                    peer: c.hub,
+                    local_fp: self.id.fp,
+                    remote_fp: c.fp,
+                    nonce: random(),
+                    ts: now_ms(),
+                    sig: [0; 64],
+                };
+                a.sig = sign(&self.id.seed, TAG_ATTEST, &a.body());
+                let hello = Frame::new(frame::HELLO)
+                    .bytes(a.encode())
+                    .bytes(log.clone());
+                if let Some(mut ch) = c.rtc.channel(id)
+                    && ch.write(true, &hello.encode()).is_ok()
+                {
+                    c.sent = true;
+                }
+            }
+        }
+        for k in &delivered {
+            self.owed.remove(k);
+        }
+        self.couriers.retain(|c| {
+            !delivered.contains(&c.hub)
+                && c.rtc.is_alive()
+                && c.created.elapsed() < Duration::from_secs(30)
+        });
+        busy
     }
 
     fn sign_op(&self, st: &PoolState, kind: OpKind) -> Op {
@@ -373,6 +584,7 @@ impl Hub {
                 }
             }
             busy |= self.poll_sessions();
+            busy |= self.poll_couriers();
             self.flush();
             self.periodic();
             if !busy {
@@ -388,6 +600,23 @@ impl Hub {
     }
 
     fn on_packet(&mut self, local: SocketAddr, source: SocketAddr, data: &[u8]) {
+        if let Some(c) = self.couriers.iter_mut().find(|c| c.target == source) {
+            if let Ok(contents) = data.try_into() {
+                let input = Input::Receive(
+                    Instant::now(),
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                if c.rtc.accepts(&input) {
+                    let _ = c.rtc.handle_input(input);
+                }
+            }
+            return;
+        }
         if !self.sessions.contains_key(&source) {
             let Ok(msg) = StunMessage::parse(data) else {
                 self.calls_or_stun(local, source, data);
@@ -438,22 +667,10 @@ impl Hub {
         }
     }
 
-    /// Packets that belong to no data session: call connections, or address discovery (STUN
-    /// binding without credentials) from participants' devices for direct paths (D2).
+    /// Packets that belong to no data session: call connections. (Hubs answer no address
+    /// discovery: IPv6 host addresses need none, D4.)
     fn calls_or_stun(&mut self, local: SocketAddr, source: SocketAddr, data: &[u8]) {
-        if self.calls.on_packet(local, source, data) {
-            return;
-        }
-        let known = self
-            .sessions
-            .keys()
-            .any(|a| a.ip() == source.ip() && matches!(self.sessions[a].auth, Auth::Member { .. }));
-        if known
-            && let Some(resp) = crate::stun::binding_response(data, source)
-            && let Some(s) = self.socket_for(&local)
-        {
-            let _ = s.send_to(&resp, source);
-        }
+        self.calls.on_packet(local, source, data);
     }
 
     fn max_sessions(&self) -> usize {
@@ -584,16 +801,11 @@ impl Hub {
     }
 
     fn periodic(&mut self) {
-        if let Some(rx) = &self.portmap_rx
-            && let Ok(m) = rx.try_recv()
-        {
-            self.portmap_rx = None;
-            self.mapping = m;
-            self.refresh_addresses();
+        if !self.explicit_bind && Instant::now() >= self.next_addr_check {
+            self.next_addr_check = Instant::now() + Duration::from_secs(60);
+            self.follow_addresses();
         }
-        if Instant::now() >= self.next_portmap && self.portmap_rx.is_none() {
-            self.start_portmap();
-        }
+        self.dispatch_couriers();
         if Instant::now() >= self.next_daily {
             self.next_daily = Instant::now() + Duration::from_secs(86_400);
             if let Some(days) = self
@@ -635,6 +847,7 @@ impl Hub {
                 match f.t {
                     frame::OPS => self.on_ops(addr, &f, &pool),
                     frame::SUB => self.on_sub(addr, &f, &pool),
+                    frame::DM => self.on_dm(&f, &pool, role),
                     frame::MSG => self.on_msg(addr, &f, &pool, role),
                     frame::ROSTER => self.on_roster(addr, &f, &pool),
                     frame::ISSUE => self.on_issue(&f, &key, &pool, role),
@@ -767,8 +980,12 @@ impl Hub {
             .int(matches!(auth, Auth::Member { .. }) as u64);
         self.sessions.get_mut(&addr).unwrap().auth = auth.clone();
         self.send(&addr, &welcome);
+        // Members only: a device in the middle of pairing or redeeming handles its own log.
+        if !log.is_empty() && matches!(auth, Auth::Member { .. }) {
+            self.send_if_newer(&addr, &a.pool, &log);
+        }
         if let Auth::Member { pool, role, .. } = auth {
-            if portmap::is_public(&addr.ip()) {
+            if net::is_public(&addr.ip()) {
                 let _ = self
                     .store
                     .set_setting("last_external", &now_ms().to_string());
@@ -1165,7 +1382,7 @@ impl Hub {
 
     fn on_ops(
         &mut self,
-        _addr: SocketAddr,
+        addr: SocketAddr,
         f: &Frame,
         _from: &Hash,
     ) -> Result<(), (u64, &'static str)> {
@@ -1180,6 +1397,45 @@ impl Hub {
             .ok_or((frame::E_INVALID, "log"))?;
         self.merge_log(&pool, &log)
             .ok_or((frame::E_INVALID, "invalid pool log"))?;
+        self.send_if_newer(&addr, &pool, &log);
+        Ok(())
+    }
+
+    /// If this hub holds a newer log of `pool` than the one a client sent, sends it back: an
+    /// address update spreads through every hub two parties share (D40).
+    fn send_if_newer(&mut self, addr: &SocketAddr, pool: &Hash, theirs: &[u8]) {
+        if let Some(ours) = self.store.pool_log(pool)
+            && ours != theirs
+        {
+            self.send(addr, &Frame::new(frame::OPS_AT).bytes(ours));
+        }
+    }
+
+    /// Registers a 1:1 conversation between the owner pool and a contact, at an own device's
+    /// request.
+    fn on_dm(&mut self, f: &Frame, pool: &Hash, role: Role) -> Result<(), (u64, &'static str)> {
+        let (owner, _) = self.serving().ok_or((frame::E_DENIED, "not serving"))?;
+        if *pool != owner || role != Role::Device {
+            return Err((
+                frame::E_DENIED,
+                "only your own devices can add conversations",
+            ));
+        }
+        let log = f.get_bytes(0).map_err(|_| (frame::E_INVALID, "log"))?;
+        let peer = decode_log(log)
+            .and_then(|ops| replay(&ops, now_ms()))
+            .map_err(|_| (frame::E_INVALID, "invalid pool log"))?
+            .pool;
+        if peer == owner {
+            return Ok(());
+        }
+        let conv = Conv {
+            id: saymore_core::msg::dm_id(&owner, &peer),
+            kind: 1,
+            data: vec![],
+        };
+        let _ = self.store.add_conv(&conv, &[owner, peer], now_ms());
+        self.merge_log(&peer, log);
         Ok(())
     }
 
@@ -1527,7 +1783,6 @@ impl Hub {
             "retention_days",
             "max_attachment_mb",
             "upload_mbps",
-            "addrs",
             "auto_update",
         ];
         let mut i = 0;
@@ -1537,9 +1792,6 @@ impl Hub {
             i += 2;
             if WRITABLE.contains(&k.as_str()) {
                 let _ = self.store.set_setting(&k, &v);
-                if k == "addrs" {
-                    self.refresh_addresses();
-                }
                 crate::update::write_conf(&crate::identity::data_dir(), &self.store);
             }
         }
@@ -1553,12 +1805,10 @@ impl Hub {
         put("port", self.id.port.to_string());
         for k in [
             "addrs_current",
-            "portmap_method",
             "last_external",
             "retention_days",
             "max_attachment_mb",
             "upload_mbps",
-            "addrs",
             "auto_update",
         ] {
             put(k, self.store.setting(k).unwrap_or_default());

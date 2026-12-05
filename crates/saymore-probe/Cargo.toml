@@ -1,0 +1,10 @@
+[package]
+name = "saymore-probe"
+version = "0.2.0"
+edition = "2024"
+license.workspace = true
+description = "A generic UDP reachability probe for saymore.fyi: sends one datagram to the requester's own IPv6 network, stores nothing"
+
+[[bin]]
+name = "saymore-probe"
+path = "src/main.rs"

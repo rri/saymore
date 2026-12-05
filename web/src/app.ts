@@ -578,7 +578,11 @@ export function connectHubs(): void {
   for (const c of app.convs.values()) for (const t of convTickets(c)) wanted.set(hex(t.hub), t);
   for (const [k, t] of wanted) {
     const cur = app.hubs.get(k);
-    if (cur && cur.state !== 'closed') continue;
+    // A hub that published a new address (D40): drop the attempt at the old one, at once.
+    if (cur && !sameTicket(cur.ticket, t)) {
+      cur.close();
+      backoff.delete(k);
+    } else if (cur && cur.state !== 'closed') continue;
     const next = backoff.get(k) ?? 0;
     if (next > Date.now()) continue;
     openHub(t);
@@ -586,6 +590,9 @@ export function connectHubs(): void {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(connectHubs, 5000);
 }
+
+const sameTicket = (a: Ticket, b: Ticket): boolean => eq(encodeTicketRec(a), encodeTicketRec(b));
+const encodeTicketRec = (t: Ticket): Bytes => new TextEncoder().encode(`${t.rec.addrs.join(',')}|${t.rec.port}|${hex(t.rec.fp)}`);
 
 function openHub(t: Ticket): HubConn {
   const c = new HubConn(t, me, onFrame, onConnState);
@@ -608,7 +615,17 @@ function onConnState(c: HubConn): void {
   changed();
 }
 
+/// Asks an own hub to carry this pool's 1:1 conversations too (D8, D40).
+function registerDms(c: HubConn): void {
+  if (!ownTickets().some((t) => hex(t.hub) === c.key)) return;
+  for (const conv of app.convs.values()) {
+    const log = conv.kind === 1 && conv.peer && conv.peer !== myPool() ? app.pools.get(conv.peer)?.log : undefined;
+    if (log) c.send({ t: F.DM, vals: [log] });
+  }
+}
+
 function subscribeAll(c: HubConn): void {
+  registerDms(c);
   const vals: (number | Bytes)[] = [];
   for (const conv of app.convs.values()) {
     if (!convHubs(conv).includes(c)) continue;
@@ -1119,6 +1136,7 @@ async function redeemAt(tickets: Ticket[], token: Bytes, pool: string, name: str
       await setPoolLog(pool, log);
       await saveContact({ pool, name: name.trim() || 'New contact', added: Date.now() });
       c.member = true;
+      for (const h of ownHubs()) registerDms(h);
       connectHubs();
       return;
     } catch (e) {
@@ -1348,14 +1366,10 @@ function callHub(conv: Conv): HubConn | undefined {
   return convHubs(conv).sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)))[0];
 }
 
-/// The hub answers plain STUN from its participants (D2), so devices learn their public
-/// address without any third party.
-function hubIceServers(hub: HubConn): RTCIceServer[] {
-  return [{ urls: hub.ticket.rec.addrs.map((ip) => `stun:${ip.includes(':') ? `[${ip}]` : ip}:${hub.ticket.rec.port}`) }];
-}
-
-function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, ice: RTCIceServer[] = []): RTCPeerConnection {
-  const pc = new RTCPeerConnection({ iceServers: ice });
+/// Calls use no ICE servers: hubs and devices have public IPv6 addresses, so host candidates are
+/// enough (D3, D4).
+function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): RTCPeerConnection {
+  const pc = new RTCPeerConnection({ iceServers: [] });
   for (const tr of local.getTracks()) pc.addTrack(tr, local);
   app.call = { conv: conv.id, hub: hub.key, pc, local, remote: new Map(), participants: [], video };
   pc.ontrack = (e) => {
@@ -1379,7 +1393,7 @@ function signal(hub: HubConn, to: Bytes, kind: string, body: unknown): void {
 }
 
 async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
-  const pc = newCallPc(conv, hub, local, video, hubIceServers(hub));
+  const pc = newCallPc(conv, hub, local, video);
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
   for (const k of peerDeviceKeys(conv)) signal(hub, k, 'dcall', { conv: conv.id, sdp: pc.localDescription!.sdp, video });
@@ -1397,7 +1411,7 @@ async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: 
 }
 
 async function answerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, from: Bytes, offer: string): Promise<void> {
-  const pc = newCallPc(conv, hub, local, video, hubIceServers(hub));
+  const pc = newCallPc(conv, hub, local, video);
   app.call!.direct = { peer: from };
   await pc.setRemoteDescription({ type: 'offer', sdp: offer });
   await pc.setLocalDescription(await pc.createAnswer());
