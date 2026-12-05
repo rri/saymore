@@ -5,6 +5,10 @@
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
 declare const RELEASE_PUB: string;
+/// A digest of the app's files: it makes this script differ between releases, which is how
+/// browsers notice an update at all (the version number may stay the same).
+declare const RELEASE_ID: string;
+(self as unknown as { saymoreBuild: string }).saymoreBuild = RELEASE_ID;
 
 const TAG = 'saymore/release/1';
 let described = 'unverified';
@@ -39,8 +43,11 @@ sw.addEventListener('install', (e: ExtendableEvent) => {
   e.waitUntil(
     (async () => {
       const m = await verifiedManifest();
-      const cache = await caches.open(`saymore-${m.version}`);
-      await (await caches.open('saymore-meta')).put('installed', new Response(`saymore-${m.version}`));
+      // One cache per release (not per version number), so an update never overwrites the files
+      // of the version still running.
+      const name = `saymore-${m.version}-${m.id}`;
+      const cache = await caches.open(name);
+      await (await caches.open('saymore-meta')).put('installed', new Response(name));
       for (const [name, sha] of m.files) {
         const res = await fetch(name === 'index.html' ? './' : name, { cache: 'no-store' });
         const buf = await res.clone().arrayBuffer();
