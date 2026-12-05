@@ -3,7 +3,8 @@
 //! environment; the installer stops at the first one and removes what it installed.
 //!
 //! 1. A stable global IPv6 address and a default IPv6 route.
-//! 2. UDP port 443 free on that address.
+//! 2. A UDP port from 5051–5060 free on those addresses (the installer passes the one it
+//!    picked, from `saymore-hub port`, with `--port`).
 //! 3. (The installer opens the port in the machine's own firewall.)
 //! 4. With `--probe`: packets from the internet arrive. saymore.fyi's generic probe sends one
 //!    datagram carrying a random nonce to the address and port; nothing is stored there.
@@ -19,7 +20,13 @@ const PROBE_URL: &str = "https://saymore.fyi/probe";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let probe = args.iter().any(|a| a == "--probe");
-    let port = net::PORT;
+    let port: u16 = match args.iter().position(|a| a == "--port") {
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|p| p.parse().ok())
+            .ok_or("--port needs a number")?,
+        None => 0,
+    };
     // 1. Address and route.
     let addrs = net::announce();
     if addrs.is_empty() {
@@ -36,6 +43,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     println!("ok  public IPv6 address: {}", list(&addrs));
     // 2. The port.
+    let first = *net::PORTS.start();
+    let last = *net::PORTS.end();
+    let port = if port == 0 {
+        net::free_port(&addrs).ok_or_else(|| {
+            gap(
+                &format!("UDP ports {first}–{last} are all in use by other programs."),
+                &format!("A hub needs one of them to itself. Find the programs with: ss -ulpn 'sport >= :{first} and sport <= :{last}'"),
+            )
+        })?
+    } else {
+        port
+    };
     let mut sockets = vec![];
     for a in &addrs {
         match UdpSocket::bind(SocketAddr::new(IpAddr::V6(*a), port)) {
@@ -50,7 +69,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             Err(e) => {
                 return Err(format!(
-                    "can't use UDP port {port} on {a}: {e} (run as root)"
+                    "can't use UDP port {port} on {a}: {e}"
                 ));
             }
         }

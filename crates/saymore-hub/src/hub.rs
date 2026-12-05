@@ -120,7 +120,7 @@ pub fn bind_udp(ip: IpAddr, port: u16) -> Result<UdpSocket, String> {
         if e.kind() == ErrorKind::AddrInUse {
             format!("UDP port {port} on {ip} is in use by another program; a hub needs it to itself.")
         } else if e.kind() == ErrorKind::PermissionDenied {
-            format!("not allowed to use UDP port {port} on {ip} (the service needs CAP_NET_BIND_SERVICE)")
+            format!("not allowed to use UDP port {port} on {ip}")
         } else {
             format!("UDP port {port} on {ip} is unavailable: {e}")
         }

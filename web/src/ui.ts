@@ -111,6 +111,10 @@ const WORDMARK = (id: string, px: number): string =>
 
 const RELEASES = 'releases/latest';
 
+/// Shown on the Hubs page without a hub, and wherever a hub is missing (the same words).
+const HUB_NEEDED =
+  'You don’t have a hub installed. To start a conversation, at least one person in the group must have a hub that is online and reachable. A hub is a background service that runs on an always-on computer such as a home server, required to establish a connection and keep messages for later delivery, when your devices are offline.';
+
 export const isIos = (): boolean => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 export const isStandalone = (): boolean =>
   matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
@@ -266,7 +270,7 @@ function iosGate(): string {
 
 function onboarding(): string {
   if (ui.onboarding === 'welcome') {
-    return `<div class="app"><div class="screen welcome">
+    return `<div class="app"><div class="screen welcome">${updateBanner()}
       <main class="body"><div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
       <p class="tagline">/ stay connected with family and friends /</p>
       ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}</main>
@@ -288,8 +292,12 @@ function lockScreen(): string {
   return single({ title: 'saymore is locked', body: `<div class="brand">${ICON('li', 96)}</div>`, footer: btn('Unlock', 'unlock', '', 'primary') });
 }
 
+/// Offered on every screen, the lock and welcome screens included: an older version that can't
+/// be updated from where the user is would otherwise stay in place.
+const updateBanner = (): string => (ui.updateReady ? `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). ${btn('Update', 'update')}</div>` : '');
+
 function banners(): string {
-  if (!app.identity?.pool || A.isLocked()) return '';
+  if (!app.identity?.pool || A.isLocked()) return updateBanner();
   let out = '';
   const status = A.ownStatus();
   if (status === 'joining') out += '<div class="banner">Waiting for your other device to approve this one…</div>';
@@ -297,7 +305,7 @@ function banners(): string {
   const st = A.myState();
   if (st?.suspensions.some((s) => s.contested)) out += `<div class="banner danger">Your devices disagree about a suspension. Settle it with your recovery code. ${btn('Settle', 'go', 'data-go="resolve"')}</div>`;
   for (const [h, p] of app.proposals) out += `<div class="banner">${esc(A.describeOp(p.op))}? ${btn('Approve', 'approve', `data-h="${h}"`)} ${btn('Ignore', 'reject', `data-h="${h}"`)}</div>`;
-  if (ui.updateReady) out += `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). ${btn('Update', 'update')}</div>`;
+  out += updateBanner();
   for (const [conv, c] of app.incomingCalls)
     out += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. ${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`)} ${btn('Dismiss', 'dismiss-call', `data-conv="${conv}"`)}</div>`;
   return out;
@@ -324,12 +332,19 @@ function screen(): string {
         : frame({
             title: 'Invite someone',
             body: `<label>Who is this for? Only you see this name.<input id="note" placeholder="e.g. Mom"></label>
-              ${A.ownTickets().length ? '' : '<p class="note">You don’t have a hub, so they’ll need one. Their app will give them a reply to send back to you.</p>'}`,
+              ${A.ownTickets().length ? '' : '<p class="note">You don’t have a hub, so this works only if they have one. Their app will give them a reply to send back to you.</p>'}`,
             footer: btn('Create invite link', 'make-invite', '', 'primary'),
           });
     case 'paste':
       return frame({ title: 'Paste a link', body: '<label>An invite, a reply, or a hub pairing link<textarea id="pasted" rows="5"></textarea></label>', footer: btn('Open', 'use-pasted', '', 'primary') });
     case 'accept':
+      // Neither side has a hub: they can't add each other, so say so before asking anything.
+      if (s.inv.needsReply && !A.ownTickets().length)
+        return frame({
+          title: 'You’ve been invited',
+          body: `<div class="who">${sigil(hex(s.inv.pool), 64)}</div><p>The person who invited you doesn’t have a hub, and neither do you, so you can’t add each other yet. One of you needs a hub, or a contact who has one can let you use it.</p>`,
+          footer: btn('Hubs', 'go', 'data-go="hubs"', 'primary'),
+        });
       return frame({
         title: 'You’ve been invited',
         body: `<div class="who">${sigil(hex(s.inv.pool), 64)}</div><label>What do you want to call them? Only you see this name.<input id="cname" placeholder="e.g. Alice"></label>`,
@@ -540,14 +555,14 @@ function devices(): string {
       const mine = A.eq(k.key, A.myPub());
       const susp = A.isSuspended(st, k.key);
       const name = app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`;
-      const end = mine ? '<span class="this">this device</span>' : susp ? '<span class="this">suspended</span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger');
+      const end = mine ? '<span class="this">(this device)</span>' : susp ? '<span class="this">suspended</span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger');
       return `<li class="row"><span class="row-text"><span><code class="date">${isoDay(k.added)}</code> ${esc(name)}</span></span>${end}</li>`;
     })
     .join('');
   const others = devs.some((k) => !A.eq(k.key, A.myPub()) && !A.isSuspended(st, k.key));
   return frame({
     title: 'Devices',
-    body: `<ul class="list bullets">${rows}</ul>${others ? '<p class="hint">Suspending a lost device cuts it off at once. It’s removed after 7 days unless it contests.</p>' : ''}`,
+    body: `<ul class="list bullets">${rows}</ul>${others ? '<p class="hint">When you suspend a lost or stolen device, it can no longer send or receive messages as you. It is automatically removed after 7 days, unless you add it back with a recovery code within that period.</p>' : ''}`,
     footer: `${btn('Link a new device', 'link-device', '', 'primary')}${devs.length > 1 ? btn('Sync with another device', 'sync') : ''}`,
   });
 }
@@ -590,9 +605,7 @@ function hubs(why?: string): string {
     .join('');
   const intro = rows
     ? `<ul class="list">${rows}</ul>`
-    : `<p>You don’t have a hub installed.</p>
-       <p>A hub is a small program for an always-on Linux computer: a home server, a Raspberry Pi or a rented server. It connects you with the people you talk to and keeps your messages while your devices are offline.</p>
-       <p>At least one person in a conversation needs to have a hub that is installed and reachable.</p>`;
+    : `<p>${HUB_NEEDED}</p>`;
   return frame({
     title: 'Hubs',
     body: `${why ? `<p class="note">${esc(why)}</p>` : ''}${intro}
@@ -762,7 +775,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
         } catch (err) {
           // Only here, where it blocks what they're doing, does the app bring up hubs (§10.1).
           if ((err as Error).message !== 'needs-hub') throw err;
-          swap(s, { t: 'hubs', why: `${name.trim() || 'They'} and you both have no hub, so you can’t connect yet. One of you needs one.` });
+          swap(s, { t: 'hubs' });
         }
       });
     case 'accept-private':
@@ -788,13 +801,15 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
           swap(s, { t: 'conv', id: await A.createChannel(members, val('chname')) });
         } catch (err) {
           if ((err as Error).message !== 'needs-hub') throw err;
-          swap(s, { t: 'hubs', why: 'Nobody in this channel has a hub, so it can’t run yet. One of you needs one.' });
+          swap(s, { t: 'hubs' });
         }
       });
     case 'send': {
       e.preventDefault();
       const text = val('compose').trim();
       if (!text || s.t !== 'conv') return;
+      // Nobody in the conversation has a hub: it can't carry messages, so say what's missing.
+      if (!A.convTickets(app.convs.get(s.id)!).length) return push({ t: 'hubs' });
       (document.getElementById('compose') as HTMLTextAreaElement).value = '';
       return guarded(async () => void (await A.send(s.id, { t: 'text', text })));
     }
@@ -872,7 +887,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
     case 'sync':
       return push({ t: 'sync', mode: 'sync' });
     case 'suspend':
-      if (!confirm('Suspend this device? It stops working at once and is removed after 7 days unless it contests.')) return;
+      if (!confirm('Suspend this device? It can no longer send or receive messages as you. It is automatically removed after 7 days, unless you add it back with a recovery code within that period.')) return;
       return guarded(async () => void (await A.suspendKey(unhex(d.key!))));
     case 'contest':
       return guarded(async () => void (await A.contestSuspension()));

@@ -28,11 +28,13 @@ function registerServiceWorker(): void {
       ch.port1.onmessage = (e) => setUpdate(() => w.postMessage('activate'), String(e.data ?? 'verified'));
       w.postMessage('describe', [ch.port2]);
     };
-    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    // A waiting version is offered even without a controller (a Shift+Reload bypasses the
+    // service worker for that load only), so an older version never stays stuck in place.
+    if (reg.waiting && (navigator.serviceWorker.controller || reg.active)) offer(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w);
+        if (w.state === 'installed' && (navigator.serviceWorker.controller || reg.active)) offer(w);
       });
     });
     setInterval(() => void reg.update().catch(() => undefined), 6 * 3600 * 1000);

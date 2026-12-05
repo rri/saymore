@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The hub's network facts (D3, D39): it is reachable only at its stable global IPv6 addresses,
-//! on UDP port 443. Read from the kernel; there is no port mapping and no outside discovery.
+//! on one UDP port from 5051–5060, chosen at setup. Read from the kernel; there is no port
+//! mapping and no outside discovery.
 
 use std::net::{IpAddr, Ipv6Addr};
 
-/// The port every hub listens on (QUIC's port, so networks that let QUIC through let this
-/// through).
-pub const PORT: u16 = 443;
+/// The ports a hub may use: setup picks the first one free on all its addresses, and keeps it.
+pub const PORTS: core::ops::RangeInclusive<u16> = 5051..=5060;
+
+/// The first port of `PORTS` that can be bound on every address in `addrs`.
+pub fn free_port(addrs: &[Ipv6Addr]) -> Option<u16> {
+    PORTS.clone().find(|p| {
+        addrs.iter().all(|a| {
+            std::net::UdpSocket::bind(std::net::SocketAddr::new(IpAddr::V6(*a), *p)).is_ok()
+        })
+    })
+}
 
 const IFA_F_TEMPORARY: u32 = 0x01;
 const IFA_F_DADFAILED: u32 = 0x08;

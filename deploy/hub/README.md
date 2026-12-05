@@ -8,9 +8,10 @@ conversations while your devices are offline, and carries calls (docs/PLAN.md §
 A computer that stays on, with:
 
 - a stable public IPv6 address (from your internet provider and router);
-- UDP port 443 free;
-- incoming UDP 443 allowed: in this computer's firewall (the installer opens it in firewalld or
-  ufw) and in your router's IPv6 firewall, or your cloud provider's firewall.
+- one UDP port from 5051–5060 free (the installer picks the first free one and keeps it);
+- incoming UDP on that port allowed: in this computer's firewall (the installer opens it in
+  firewalld or ufw) and in your router's IPv6 firewall, or your cloud provider's firewall. The
+  installer names the port if it can't get through.
 
 The installer checks all of this before it installs anything (D39). The last check asks
 saymore.fyi's generic probe to send one test packet to this computer; the probe only sends to the
@@ -29,11 +30,12 @@ sudo ./install.sh
 sudo -u saymore-hub SAYMORE_HUB_DIR=/var/lib/saymore-hub saymore-hub pair
 ```
 
-Open the printed link in saymore on one of your devices (Paste a link) and approve.
+Scan the printed code with saymore's camera button on one of your devices, or open the printed link
+there.
 
 ## Addresses
 
-The hub listens on UDP 443 at this computer's stable public IPv6 addresses, and nowhere else (no
+The hub listens on its UDP port (5051–5060) at this computer's stable public IPv6 addresses, and nowhere else (no
 IPv4, no port mapping). It checks the addresses every minute. When they change (for example
 when your provider renumbers), it publishes a new hub record, keeps answering on the old address
 while the system still has it, and hands the updated record to each contact's hubs, which pass

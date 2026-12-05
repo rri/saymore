@@ -23,14 +23,17 @@ use crate::store::Store;
 const USAGE: &str = "saymore-hub — the saymore hub daemon
 
 Usage:
-  saymore-hub check [--probe]              Check that this computer can host a hub: a public IPv6
-                                        address and route, UDP port 443 free, and (--probe)
-                                        packets from the internet arriving (the installer
-                                        runs this; it needs root for port 443).
-  saymore-hub init [--new]                 Create this hub's key and certificate.
+  saymore-hub check [--port P] [--probe]   Check that this computer can host a hub: a public IPv6
+                                        address and route, a UDP port from 5051–5060 free, and
+                                        (--probe) packets from the internet arriving (the
+                                        installer runs this).
+  saymore-hub port                         Print the UDP port this hub uses, or for a new hub the
+                                        first one free from 5051–5060.
+  saymore-hub init [--port P] [--new]      Create this hub's key and certificate, on port P (by
+                                        default the first free one from 5051–5060).
                                         --new replaces an existing hub with a new one.
   saymore-hub run                          Run the hub (the systemd service does this). It listens
-                                        on UDP 443 at this computer's public IPv6 addresses.
+                                        on its UDP port at this computer's public IPv6 addresses.
   saymore-hub pair                         Print a one-time link (and QR code) that adds this hub
                                         to your identity pool. Valid for one hour.
   saymore-hub status                       Show the hub's address, port, owner pool and storage.
@@ -43,7 +46,8 @@ Usage:
 Environment:
   SAYMORE_HUB_DIR   data directory (default /var/lib/saymore-hub)
 
-For testing only: `init --port PORT` and `run --bind IP` use another port and given addresses.
+For testing only: `init --port PORT` may name a port outside 5051–5060, and `run --bind IP`
+listens on the given addresses.
 ";
 
 fn main() -> ExitCode {
@@ -56,6 +60,7 @@ fn main() -> ExitCode {
         Some("set") => set(&args[1..]),
         Some("update") => update::run(args.iter().any(|a| a == "--check")),
         Some("check") => check::run(&args[1..]),
+        Some("port") => port(),
         Some("version" | "--version" | "-V") => {
             println!("saymore-hub {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -81,6 +86,20 @@ fn open() -> Result<(std::path::PathBuf, Store), String> {
     Ok((dir, store))
 }
 
+/// The port the installer opens: the existing hub's, or the first free one for a new hub.
+fn port() -> Result<(), String> {
+    let dir = data_dir();
+    if dir.join("hub.key").exists() {
+        let (dir, store) = open()?;
+        println!("{}", identity::load(&dir, &store)?.port);
+    } else {
+        let p = net::free_port(&net::announce())
+            .ok_or("UDP ports 5051–5060 are all in use by other programs")?;
+        println!("{p}");
+    }
+    Ok(())
+}
+
 fn init(args: &[String]) -> Result<(), String> {
     let (dir, store) = open()?;
     let port = match args.iter().position(|a| a == "--port") {
@@ -89,7 +108,10 @@ fn init(args: &[String]) -> Result<(), String> {
                 .and_then(|p| p.parse().ok())
                 .ok_or("--port needs a number")?,
         ),
-        None => Some(net::PORT),
+        None => Some(
+            net::free_port(&net::announce())
+                .ok_or("UDP ports 5051–5060 are all in use by other programs")?,
+        ),
     };
     let id = identity::init(&dir, &store, port, args.iter().any(|a| a == "--new"))?;
     println!(

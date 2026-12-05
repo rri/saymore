@@ -12,7 +12,9 @@
 //!   votes again, and only the recovery key can resolve it.
 //! - A recovery key must exist before a second voting device is added (D14).
 //! - Keys added must sign the operation that adds them (proof of possession).
-//! - Linking by a single pull (D33): quorum can `Admit` a one-time key with an expiry. A new
+//! - Any one voting device may, on its own, `Admit` a one-time key, add a hub key, or remove a
+//!   hub key (round 4); other key changes need quorum.
+//! - Linking by a single pull (D33): a device can `Admit` a one-time key with an expiry. A new
 //!   device then `Join`s with that key: the join carries two head-independent statements (the
 //!   admit key and the new key each sign pool, admit key, new key and time), so any holder of a
 //!   join can re-append it onto another branch when two copies of the log meet (`merge`).
@@ -454,7 +456,12 @@ impl PoolState {
                     return Err(Error::NoProofOfPossession);
                 }
                 only_signers(op, &s.voting(), Some(key))?;
-                if s.count_voting_signers(op, Some(key)) < s.quorum_excluding(None) {
+                let need = if *role == Role::Hub {
+                    1
+                } else {
+                    s.quorum_excluding(None)
+                };
+                if s.count_voting_signers(op, Some(key)) < need {
                     return Err(Error::NoQuorum);
                 }
                 if *role == Role::Device && !s.voting().is_empty() && s.recovery.is_none() {
@@ -467,11 +474,16 @@ impl PoolState {
                 });
             }
             OpKind::RemoveKey { key } => {
-                if s.key(key).is_none() {
+                let Some(info) = s.key(key) else {
                     return Err(Error::BadValue);
-                }
+                };
                 only_signers(op, &s.voting(), None)?;
-                if s.count_voting_signers(op, Some(key)) < s.quorum_excluding(Some(key)) {
+                let need = if info.role == Role::Hub {
+                    1
+                } else {
+                    s.quorum_excluding(Some(key))
+                };
+                if s.count_voting_signers(op, Some(key)) < need {
                     return Err(Error::NoQuorum);
                 }
                 s.remove_key(key, b.ts);
@@ -575,7 +587,7 @@ impl PoolState {
                     return Err(Error::NoProofOfPossession);
                 }
                 only_signers(op, &s.voting(), Some(key))?;
-                if s.count_voting_signers(op, Some(key)) < s.quorum_excluding(None) {
+                if s.count_voting_signers(op, Some(key)) < 1 {
                     return Err(Error::NoQuorum);
                 }
                 if s.recovery.is_none() {
