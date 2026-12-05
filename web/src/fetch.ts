@@ -63,6 +63,8 @@ interface Meta {
   results?: Results;
   /// The identity's encryption keys (D41): pool box keys and conversation keys.
   keys?: ReturnType<typeof exportKeys>;
+  /// Shared hubs switched off (D42).
+  disabledHubs?: string[];
 }
 
 export interface Payload {
@@ -199,6 +201,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
     answer: opts.answer,
     results: opts.results,
     keys: exportKeys(),
+    disabledHubs: app.disabledHubs,
   };
   return {
     meta,
@@ -241,7 +244,9 @@ export async function apply(p: Payload): Promise<Results> {
   for (const c of m.contacts) {
     if (typeof c?.pool !== 'string' || !/^[0-9a-f]{64}$/.test(c.pool) || typeof c.name !== 'string') continue;
     const cur = app.contacts.get(c.pool);
-    if (!cur || cur.name !== c.name) await A.saveContact({ pool: c.pool, name: c.name.slice(0, 100), added: cur?.added ?? c.added }, false);
+    const share = { shareHub: c.shareHub === true ? true : c.shareHub === false ? false : cur?.shareHub, theyShare: c.theyShare === true || (c.theyShare === undefined && cur?.theyShare) };
+    if (!cur || cur.name !== c.name || cur.shareHub !== share.shareHub || !!cur.theyShare !== share.theyShare)
+      await A.saveContact({ pool: c.pool, name: c.name.slice(0, 100), added: cur?.added ?? c.added, ...share }, false);
   }
   for (const c of m.convs) {
     if (typeof c?.id !== 'string' || !/^[0-9a-f]{64}$/.test(c.id)) continue;
@@ -269,6 +274,7 @@ export async function apply(p: Payload): Promise<Results> {
   }
   if (m.profile && typeof m.profile.name === 'string' && m.profile.ts > app.profile.ts) await A.setDisplayName(m.profile.name);
   if (m.devices && typeof m.devices === 'object') await A.addDeviceNames(m.devices);
+  if (Array.isArray(m.disabledHubs)) await A.takeDisabledHubs(m.disabledHubs);
   for (const h of m.proposals ?? []) {
     try {
       await A.takeProposal(decodeOp(unhex(h)));

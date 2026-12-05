@@ -519,6 +519,8 @@ export type Content =
   | { t: 'sync'; data: Bytes }
   /// Everything else, encrypted (D41); `ct` holds an encoded Content.
   | { t: 'sealed'; kid: Bytes; nonce: Bytes; ct: Bytes }
+  /// The author lets the other person use their hubs (on) or stops (D42); sealed, 1:1 only.
+  | { t: 'hub-grant'; on: boolean }
   /// A new channel key, wrapped for each member pool: [pool, box key, ciphertext].
   | { t: 'keys'; kid: Bytes; eph: Bytes; wraps: [Bytes, Bytes, Bytes][] };
 
@@ -577,6 +579,9 @@ function writeContent(w: Writer, c: Content): void {
       break;
     case 'sealed':
       w.u8(8).fixed(c.kid).fixed(c.nonce).bytes(c.ct);
+      break;
+    case 'hub-grant':
+      w.u8(11).u8(c.on ? 1 : 0);
       break;
     case 'keys':
       w.u8(9).fixed(c.kid).fixed(c.eph).count(c.wraps.length);
@@ -638,6 +643,9 @@ function readContent(r: Reader): Content {
     }
     case 10:
       content = { t: 'attachment', hash: r.fixed(32), size: r.u64(), mime: r.str(), name: r.str(), key: r.fixed(32) };
+      break;
+    case 11:
+      content = { t: 'hub-grant', on: r.u8() === 1 };
       break;
     default:
       throw new WireError('content kind');

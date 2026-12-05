@@ -32,6 +32,8 @@ pub struct InviteRow {
     pub expiry: u64,
     pub bound: Hash,
     pub used: bool,
+    /// The device key that issued it (empty for a hub pairing code).
+    pub issued_by: Vec<u8>,
 }
 
 impl Store {
@@ -49,7 +51,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS msgs (conv BLOB NOT NULL, cursor INTEGER NOT NULL, id BLOB NOT NULL UNIQUE, ts INTEGER NOT NULL, received INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (conv, cursor));
              CREATE TABLE IF NOT EXISTS invites (token BLOB PRIMARY KEY, kind INTEGER NOT NULL, expiry INTEGER NOT NULL, bound BLOB NOT NULL, used INTEGER NOT NULL DEFAULT 0, issued_by BLOB);
              CREATE TABLE IF NOT EXISTS proposals (hash BLOB PRIMARY KEY, op BLOB NOT NULL, created INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS remote_cursors (hub BLOB NOT NULL, conv BLOB NOT NULL, cursor INTEGER NOT NULL, PRIMARY KEY (hub, conv));",
+             CREATE TABLE IF NOT EXISTS remote_cursors (hub BLOB NOT NULL, conv BLOB NOT NULL, cursor INTEGER NOT NULL, PRIMARY KEY (hub, conv));
+             CREATE TABLE IF NOT EXISTS grants (pool BLOB PRIMARY KEY, granted INTEGER NOT NULL, revoked INTEGER);
+             CREATE TABLE IF NOT EXISTS blob_pools (hash BLOB NOT NULL, pool BLOB NOT NULL, PRIMARY KEY (hash, pool));",
         )
         .map_err(e)?;
         let blobs = dir.join("blobs");
@@ -282,7 +286,7 @@ impl Store {
     pub fn invite(&self, token: &Hash) -> Option<InviteRow> {
         self.db
             .query_row(
-                "SELECT kind, expiry, bound, used FROM invites WHERE token=?1",
+                "SELECT kind, expiry, bound, used, issued_by FROM invites WHERE token=?1",
                 [&token[..]],
                 |r| {
                     let bound: Vec<u8> = r.get(2)?;
@@ -291,6 +295,7 @@ impl Store {
                         expiry: r.get::<_, i64>(1)? as u64,
                         bound: bound.try_into().unwrap_or([0; 32]),
                         used: r.get::<_, i64>(3)? != 0,
+                        issued_by: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
                     })
                 },
             )
@@ -365,6 +370,97 @@ impl Store {
         );
     }
 
+    // ---- shared hubs: pools this hub carries for its owner's contacts ------------------------
+
+    /// Grants (`on`) or revokes the use of this hub to a pool. A revoked pool's data is kept
+    /// for `REVOKED_KEEP_MS`, then purged.
+    pub fn set_grant(&self, pool: &Hash, on: bool, now: u64) -> Res<()> {
+        if on {
+            self.db
+                .execute(
+                    "INSERT INTO grants (pool, granted, revoked) VALUES (?1, ?2, NULL) ON CONFLICT(pool) DO UPDATE SET revoked=NULL",
+                    params![&pool[..], now as i64],
+                )
+                .map_err(e)?;
+        } else {
+            self.db
+                .execute(
+                    "UPDATE grants SET revoked=?2 WHERE pool=?1 AND revoked IS NULL",
+                    params![&pool[..], now as i64],
+                )
+                .map_err(e)?;
+        }
+        Ok(())
+    }
+
+    /// Every grant: the pool and, if revoked, when.
+    pub fn grants(&self) -> Vec<(Hash, Option<u64>)> {
+        let mut st = match self.db.prepare("SELECT pool, revoked FROM grants") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        st.query_map([], |r| {
+            let p: Vec<u8> = r.get(0)?;
+            Ok((p, r.get::<_, Option<i64>>(1)?))
+        })
+        .map(|rows| {
+            rows.flatten()
+                .filter_map(|(p, rv)| Some((p.try_into().ok()?, rv.map(|x| x as u64))))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Records which pool uploaded an attachment, so a purge knows whose it is.
+    pub fn add_blob_pool(&self, hash: &Hash, pool: &Hash) {
+        let _ = self.db.execute(
+            "INSERT OR IGNORE INTO blob_pools (hash, pool) VALUES (?1, ?2)",
+            params![&hash[..], &pool[..]],
+        );
+    }
+
+    /// Erases what this hub held only for a revoked pool: conversations none of `keep` is in,
+    /// with their messages, the attachments only it uploaded, its log and its grant.
+    pub fn purge_pool(&self, pool: &Hash, keep: &[Hash]) -> Res<()> {
+        for c in self.convs_of(pool) {
+            if keep.iter().any(|k| self.members(&c.id, false).contains(k)) {
+                continue;
+            }
+            for t in ["msgs", "members", "convs"] {
+                self.db
+                    .execute(&format!("DELETE FROM {t} WHERE conv=?1"), [&c.id[..]])
+                    .map_err(e)?;
+            }
+        }
+        let hashes: Vec<Vec<u8>> = {
+            let mut st = self
+                .db
+                .prepare("SELECT hash FROM blob_pools WHERE pool=?1 AND hash NOT IN (SELECT hash FROM blob_pools WHERE pool<>?1)")
+                .map_err(e)?;
+            st.query_map([&pool[..]], |r| r.get(0))
+                .map_err(e)?
+                .flatten()
+                .collect()
+        };
+        for h in hashes {
+            if let Ok(h) = <[u8; 32]>::try_from(h.as_slice()) {
+                let _ = std::fs::remove_file(self.blob_path(&h));
+            }
+        }
+        self.db
+            .execute("DELETE FROM blob_pools WHERE pool=?1", [&pool[..]])
+            .map_err(e)?;
+        if !keep.iter().any(|k| self.related_pools(k).contains(pool)) {
+            self.db
+                .execute("DELETE FROM pools WHERE pool=?1", [&pool[..]])
+                .map_err(e)?;
+        }
+        self.db
+            .execute("DELETE FROM grants WHERE pool=?1", [&pool[..]])
+            .map_err(e)?;
+        Ok(())
+    }
+
     pub fn blob_path(&self, hash: &Hash) -> PathBuf {
         self.blobs.join(hex(hash))
     }
@@ -392,4 +488,65 @@ impl Store {
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> (PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!(
+            "saymore-store-{}",
+            hex(&crate::identity::random::<8>())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(&dir).unwrap();
+        (dir, s)
+    }
+
+    #[test]
+    fn grants_and_purge_after_revocation() {
+        let (dir, s) = temp();
+        let (owner, guest, other) = ([1; 32], [2; 32], [3; 32]);
+        s.set_grant(&guest, true, 10).unwrap();
+        assert_eq!(s.grants(), vec![(guest, None)]);
+        s.set_grant(&guest, false, 20).unwrap();
+        assert_eq!(s.grants(), vec![(guest, Some(20))]);
+        // Granting again clears the revocation.
+        s.set_grant(&guest, true, 30).unwrap();
+        assert_eq!(s.grants(), vec![(guest, None)]);
+        s.set_grant(&guest, false, 40).unwrap();
+
+        // The guest talks with `other` (only through this hub) and with the owner.
+        let c1 = Conv {
+            id: [7; 32],
+            kind: 1,
+            data: vec![],
+        };
+        let c2 = Conv {
+            id: [8; 32],
+            kind: 1,
+            data: vec![],
+        };
+        s.add_conv(&c1, &[guest, other], 1).unwrap();
+        s.add_conv(&c2, &[guest, owner], 1).unwrap();
+        s.add_msg(&c1.id, &[9; 32], 1, 1, b"sealed").unwrap();
+        s.put_pool_log(&guest, b"log").unwrap();
+        let blob = [5; 32];
+        std::fs::write(s.blob_path(&blob), b"ciphertext").unwrap();
+        s.add_blob_pool(&blob, &guest);
+
+        s.purge_pool(&guest, &[owner]).unwrap();
+        assert!(
+            s.conv(&c1.id).is_none(),
+            "the guest-only conversation is erased"
+        );
+        assert!(s.msgs_since(&c1.id, 0, 10).is_empty());
+        assert!(s.conv(&c2.id).is_some(), "the owner's conversation stays");
+        assert!(!s.blob_path(&blob).exists());
+        assert!(s.grants().is_empty());
+        // The guest is still the owner's contact, so its log stays.
+        assert!(s.pool_log(&guest).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

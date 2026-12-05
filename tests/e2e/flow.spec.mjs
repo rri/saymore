@@ -39,7 +39,7 @@ test('the whole flow', async () => {
   await alice.click('[data-action=pair]');
   await expect.poll(() => hub.status()).toContain('owner pool');
   await settings(alice, 'hubs');
-  await expect(alice.locator('.hub')).toContainText('online');
+  await expect(alice.locator('.hub')).toContainText('in use');
   await home(alice);
 
   // Alice invites Bob, who uses Firefox.

@@ -90,6 +90,10 @@ export interface Contact {
   pool: string;
   name: string;
   added: number;
+  /// This identity lets them use its hubs (D42).
+  shareHub?: boolean;
+  /// They let this identity use theirs.
+  theyShare?: boolean;
 }
 export interface Conv {
   id: string;
@@ -167,6 +171,12 @@ export const app = {
   blobUrls: new Map<string, string>(),
   transfers: new Map<string, { done: number; total: number }>(),
   pendingLink: null as null | { kind: 'i' | 'r' | 'h'; data: Bytes },
+  /// Each hub's owner pool, from its attestation (hex → hex).
+  hubOwners: {} as Record<string, string>,
+  /// Hubs shared with this identity that the user switched off (they stay off).
+  disabledHubs: [] as string[],
+  /// The own hub this device uses (D42): kept while it works.
+  primaryHub: '' as string,
 };
 
 const listeners: Listener[] = [];
@@ -229,6 +239,9 @@ export async function load(): Promise<void> {
   app.deviceNames = (await db.get<Record<string, string>>('kv', 'device-names')) ?? {};
   app.issued = (await db.get<Issued[]>('kv', 'issued')) ?? [];
   await loadKeyring();
+  app.hubOwners = (await db.get<Record<string, string>>('kv', 'hub-owners')) ?? {};
+  app.disabledHubs = (await db.get<string[]>('kv', 'disabled-hubs')) ?? [];
+  app.primaryHub = (await db.get<string>('kv', 'primary-hub')) ?? '';
   for (const k of await db.keys('pools')) {
     const log = await db.get<Bytes>('pools', k);
     if (!log) continue;
@@ -376,6 +389,7 @@ export async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
     checkOwnStatus();
     void ensureKeys();
   }
+  reconcileShared();
   changed();
   return true;
 }
@@ -516,9 +530,10 @@ export async function joinWith(log: Bytes, seed: Bytes): Promise<void> {
 }
 
 export async function suspendKey(target: Bytes): Promise<void> {
+  const device = myState()?.keys.some((k) => eq(k.key, target) && k.role === Role.Device);
   await submitOp(await newOp({ t: 'suspend', target }));
   // A new pool box key the suspended device never gets (D41).
-  if (myState()?.suspensions.some((x) => eq(x.target, target))) await rotatePoolBox(target);
+  if (device && myState()?.suspensions.some((x) => eq(x.target, target))) await rotatePoolBox(target);
 }
 
 export async function contestSuspension(): Promise<void> {
@@ -587,8 +602,17 @@ const backoff = new Map<string, number>();
 export function connectHubs(): void {
   if (!app.key || !app.identity) return;
   const wanted = new Map<string, Ticket>();
-  for (const t of ownTickets()) wanted.set(hex(t.hub), t);
-  for (const c of app.convs.values()) for (const t of convTickets(c)) wanted.set(hex(t.hub), t);
+  // One own hub at a time (D42): the first that works, in the order they were added, kept
+  // while it keeps working. Contacts' hubs are reached as their conversations need.
+  const own = new Set(ownTickets().map((t) => hex(t.hub)));
+  const primary = choosePrimary();
+  for (const t of ownTickets()) if (hex(t.hub) === primary) wanted.set(hex(t.hub), t);
+  for (const c of app.convs.values())
+    for (const t of convTickets(c)) {
+      const k = hex(t.hub);
+      if (!own.has(k) || k === primary) wanted.set(k, t);
+    }
+  for (const [k, c] of app.hubs) if (own.has(k) && k !== primary && c.state !== 'closed' && !wanted.has(k)) c.close();
   for (const [k, t] of wanted) {
     const cur = app.hubs.get(k);
     // A hub that published a new address (D40): drop the attempt at the old one, at once.
@@ -600,8 +624,27 @@ export function connectHubs(): void {
     if (next > Date.now()) continue;
     openHub(t);
   }
+  reconcileShared();
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(connectHubs, 5000);
+}
+
+/// The own hub to use: the current one while it works, else the first in order that hasn't
+/// just failed.
+function choosePrimary(): string | undefined {
+  const order = ownHubOrder().map((t) => hex(t.hub));
+  if (!order.length) return undefined;
+  const failed = (k: string): boolean => {
+    const c = app.hubs.get(k);
+    return (!c || c.state === 'closed') && (backoff.get(k) ?? 0) > Date.now();
+  };
+  const cur = app.primaryHub;
+  const next = cur && order.includes(cur) && !failed(cur) ? cur : (order.find((k) => !failed(k)) ?? order[0]);
+  if (next !== app.primaryHub) {
+    app.primaryHub = next;
+    void db.put('kv', 'primary-hub', next);
+  }
+  return next;
 }
 
 const sameTicket = (a: Ticket, b: Ticket): boolean => eq(encodeTicketRec(a), encodeTicketRec(b));
@@ -691,7 +734,13 @@ async function handleFrame(c: HubConn, f: Frame, consumed = false): Promise<void
   switch (f.t) {
     case F.WELCOME: {
       const log = f.vals[1] as Bytes;
+      if (c.hubPool && app.hubOwners[c.key] !== hex(c.hubPool)) {
+        app.hubOwners = { ...app.hubOwners, [c.key]: hex(c.hubPool) };
+        await db.put('kv', 'hub-owners', app.hubOwners);
+      }
       if (log.length && c.hubPool) await setPoolLog(hex(c.hubPool), log);
+      sendGrants(c);
+      reconcileShared();
       break;
     }
     case F.OPS_AT: {
@@ -842,12 +891,12 @@ function scheduleSync(): void {
     for (const c of app.contacts.values()) if (c.name !== 'New contact') contacts[c.pool] = c.name;
     const channels: Record<string, string> = {};
     for (const c of app.convs.values()) if (c.kind === 2 && c.name) channels[c.id] = c.name;
-    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels, me: app.profile, devices: app.deviceNames })) });
+    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels, me: app.profile, devices: app.deviceNames, disabledHubs: app.disabledHubs })) });
   }, 500);
 }
 
 export async function applySync(data: Bytes): Promise<void> {
-  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile; devices?: Record<string, string> };
+  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile; devices?: Record<string, string>; disabledHubs?: string[] };
   try {
     v = JSON.parse(new TextDecoder().decode(data));
   } catch {
@@ -863,11 +912,21 @@ export async function applySync(data: Bytes): Promise<void> {
     if (c && typeof name === 'string' && c.name !== name) await saveConv({ ...c, name: name.slice(0, 100) });
   }
   if (v.devices && typeof v.devices === 'object') await addDeviceNames(v.devices);
+  if (Array.isArray(v.disabledHubs)) await takeDisabledHubs(v.disabledHubs);
   if (v.me && typeof v.me.name === 'string' && typeof v.me.ts === 'number' && v.me.ts > app.profile.ts) {
     app.profile = { name: v.me.name.slice(0, 100), ts: v.me.ts };
     await db.put('kv', 'profile', app.profile);
     changed();
   }
+}
+/// The hubs switched off on another of this identity's devices.
+export async function takeDisabledHubs(list: unknown[]): Promise<void> {
+  const next = list.filter((h): h is string => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h));
+  if (next.join() === app.disabledHubs.join()) return;
+  app.disabledHubs = next;
+  await db.put('kv', 'disabled-hubs', next);
+  reconcileShared();
+  changed();
 }
 export async function saveConv(c: Conv): Promise<void> {
   app.convs.set(c.id, c);
@@ -957,6 +1016,8 @@ async function takeContent(conv: Conv, msg: Msg, c2: Content, fromHub: boolean):
     if (!conv.left.includes(msg.pool)) conv.left.push(msg.pool);
   } else if (c2.t === 'keys') {
     /* taken in by openContent */
+  } else if (c2.t === 'hub-grant') {
+    await takeGrant(conv, msg, c2.on);
   } else {
     conv.last = Math.max(conv.last, msg.ts);
     if (!mine) {
@@ -1042,7 +1103,7 @@ export async function send(convId: string, content: Content): Promise<Msg> {
   const bytes = encodeMessage({ ...m, sig });
   const id = hex(checkMessage(bytes));
   const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool: myPool(), status: 'pending', plain: content };
-  const visible = content.t !== 'delivered' && content.t !== 'read' && content.t !== 'sync' && content.t !== 'keys';
+  const visible = content.t !== 'delivered' && content.t !== 'read' && content.t !== 'sync' && content.t !== 'keys' && content.t !== 'hub-grant';
   if (visible) {
     const list = app.msgs.get(convId) ?? [];
     list.push(msg);
@@ -1218,8 +1279,12 @@ export async function pairHub(inv: Invite): Promise<void> {
     return;
   }
   await setPoolLog(myPool(), f.vals[0] as Bytes);
+  // This identity now owns the hub (it had no owner to attest when the session opened).
+  app.hubOwners = { ...app.hubOwners, [c.key]: myPool() };
+  await db.put('kv', 'hub-owners', app.hubOwners);
   // The hub now treats this session as a member of its own pool.
   c.member = true;
+  sendGrants(c);
   subscribeAll(c);
   connectHubs();
   notify('Hub added. Your contacts can now reach you through it.');
@@ -1412,8 +1477,109 @@ export function refreshHubAdmin(key: string, set: Record<string, string> = {}): 
   c.send({ t: F.ADMIN, vals });
 }
 
+/// Takes a hub out of this identity at once (any one device may, round 4).
 export async function removeHub(hubKey: Bytes): Promise<void> {
-  await suspendKey(hubKey);
+  await submitOp(await newOp({ t: 'remove', key: hubKey }));
+}
+
+// ---- shared hubs (D42) ----------------------------------------------------------------------
+// A contact can let this identity use their hub. Their device tells their hubs (GRANT) and
+// sends a sealed hub-grant message; this identity's devices then add the hub to the pool, so
+// it serves this identity like its own hub, and contacts find it in the pool log. Content stays
+// sealed (D41): the hub's owner reads nothing. Switching a shared hub off here, or the contact
+// stopping, takes it out of the pool; the hub keeps what it held for 7 days, then erases it.
+
+/// This identity's hubs in the order they were added.
+export function ownHubOrder(): Ticket[] {
+  const st = myState();
+  if (!st) return [];
+  const t = ownTickets();
+  return st.keys.filter((k) => k.role === Role.Hub).flatMap((k) => t.filter((x) => eq(x.hub, k.key)));
+}
+/// Hubs this identity paired itself (its own, not shared with it).
+export const ownedHubs = (): Ticket[] => ownHubOrder().filter((t) => app.hubOwners[hex(t.hub)] === myPool());
+/// Who shared a hub with this identity, if someone did.
+export const sharedBy = (hub: string): string | undefined => {
+  const o = app.hubOwners[hub];
+  return o && o !== myPool() ? o : undefined;
+};
+
+/// Hubs contacts offer this identity: theirs, while they share.
+export function offeredHubs(): { ticket: Ticket; from: string }[] {
+  const out: { ticket: Ticket; from: string }[] = [];
+  for (const c of app.contacts.values()) {
+    if (!c.theyShare) continue;
+    for (const t of ticketsOf(app.pools.get(c.pool)?.st)) if (app.hubOwners[hex(t.hub)] === c.pool) out.push({ ticket: t, from: c.pool });
+  }
+  return out;
+}
+
+export async function setShareHub(pool: string, on: boolean): Promise<void> {
+  const ct = app.contacts.get(pool);
+  if (!ct) return;
+  await saveContact({ ...ct, shareHub: on }, false);
+  for (const c of app.hubs.values()) sendGrants(c);
+  const conv = app.convs.get(hex(dmId(unhex(myPool()), unhex(pool))));
+  if (conv) await send(conv.id, { t: 'hub-grant', on });
+}
+
+/// Tells an own hub which contacts may use it.
+function sendGrants(c: HubConn): void {
+  if (c.state !== 'open' || app.hubOwners[c.key] !== myPool()) return;
+  for (const ct of app.contacts.values()) if (ct.shareHub !== undefined) c.send({ t: F.GRANT, vals: [unhex(ct.pool), ct.shareHub ? 1 : 0] });
+}
+
+/// A hub-grant message: from the contact (they share or stop), or from another of this
+/// identity's devices (it changed what this identity shares).
+async function takeGrant(conv: Conv, msg: Msg, on: boolean): Promise<void> {
+  if (conv.kind !== 1) return;
+  const peer = conv.members.find((m) => m !== myPool());
+  const ct = peer && app.contacts.get(peer);
+  if (!ct) return;
+  if (msg.pool === myPool()) await saveContact({ ...ct, shareHub: on }, false);
+  else await saveContact({ ...ct, theyShare: on }, false);
+  reconcileShared();
+}
+
+export async function setHubUse(hub: string, on: boolean): Promise<void> {
+  app.disabledHubs = on ? app.disabledHubs.filter((h) => h !== hub) : [...new Set([...app.disabledHubs, hub])];
+  await db.put('kv', 'disabled-hubs', app.disabledHubs);
+  scheduleSync();
+  reconcileShared();
+  changed();
+}
+
+const adopting = new Map<string, number>();
+let reconciling = false;
+/// Adds offered hubs that aren't switched off; takes out shared hubs no longer offered.
+export function reconcileShared(): void {
+  const st = myState();
+  if (reconciling || !st || !app.key || !isActive(st, myPub(), Role.Device)) return;
+  reconciling = true;
+  void (async () => {
+    try {
+      for (const { ticket } of offeredHubs()) {
+        const k = hex(ticket.hub);
+        if (app.disabledHubs.includes(k) || st.keys.some((x) => eq(x.key, ticket.hub))) continue;
+        const c = app.hubs.get(k);
+        if (!c || c.state !== 'open' || (adopting.get(k) ?? 0) > Date.now()) continue;
+        adopting.set(k, Date.now() + 60_000);
+        // The hub signs its own addition (proof of possession) and applies it.
+        const op = await newOp({ t: 'add', key: ticket.hub, role: Role.Hub });
+        c.send({ t: F.PROPOSE, vals: [encodeOp(op)] });
+      }
+      for (const t of ownHubOrder()) {
+        const k = hex(t.hub);
+        const from = sharedBy(k);
+        if (!from) continue;
+        if (app.disabledHubs.includes(k) || !app.contacts.get(from)?.theyShare) await removeHub(t.hub);
+      }
+    } catch (e) {
+      console.warn('shared hubs:', e);
+    } finally {
+      reconciling = false;
+    }
+  })();
 }
 
 // ---- calls ----------------------------------------------------------------------------------

@@ -85,6 +85,8 @@ pub struct Hub {
 struct Courier {
     rtc: Rtc,
     hub: Key,
+    /// The served pool whose log it delivers.
+    pool: Hash,
     target: SocketAddr,
     fp: [u8; 32],
     chan: Option<ChannelId>,
@@ -95,6 +97,7 @@ struct Courier {
 #[derive(Clone)]
 struct Owed {
     rec: HubRecord,
+    pool: Hash,
     next: Instant,
     until: Instant,
 }
@@ -115,6 +118,9 @@ fn addr_of(ip: &IpAddr) -> Addr {
 
 /// Binds the hub's UDP socket on one address (IPv6-only for IPv6, so a v6 socket never also
 /// takes v4 traffic).
+/// How long a hub keeps a pool's data after its owner stops sharing the hub with it (D42).
+pub const REVOKED_KEEP_MS: u64 = 7 * 24 * 3600 * 1000;
+
 pub fn bind_udp(ip: IpAddr, port: u16) -> Result<UdpSocket, String> {
     let s = UdpSocket::bind(SocketAddr::new(ip, port)).map_err(|e| {
         if e.kind() == ErrorKind::AddrInUse {
@@ -284,19 +290,106 @@ impl Hub {
         st.is_active(&self.id.key, Role::Hub).then_some((owner, st))
     }
 
-    /// Appends a hub record operation (signed by the hub key) if the published one is stale.
-    /// Returns whether it published one that replaced an earlier record.
-    fn publish_hub_record(&mut self) -> bool {
-        let Some((owner, st)) = self.serving() else {
-            return false;
+    /// The pools this hub serves: its owner's, and each pool its owner shared it with that has
+    /// added this hub (D42). Empty until paired.
+    pub fn served(&self) -> Vec<Hash> {
+        let Some((owner, _)) = self.serving() else {
+            return vec![];
         };
-        let rec = self.hub_record();
-        let earlier = st.hub_record(&self.id.key).cloned();
-        if earlier.as_ref() == Some(&rec) {
-            return false;
+        let mut v = vec![owner];
+        for (p, revoked) in self.store.grants() {
+            if revoked.is_none()
+                && p != owner
+                && self
+                    .pool_state(&p)
+                    .is_some_and(|s| s.is_active(&self.id.key, Role::Hub))
+            {
+                v.push(p);
+            }
         }
-        let op = self.sign_op(&st, OpKind::HubRecord(rec));
-        self.append_op(&owner, op) && earlier.is_some()
+        v
+    }
+
+    /// The served pools, and pools whose sharing was revoked less than 7 days ago: their
+    /// devices can still read what's here, but send nothing new (D42).
+    fn readable(&self) -> Vec<Hash> {
+        let mut v = self.served();
+        if v.is_empty() {
+            return v;
+        }
+        let now = now_ms();
+        for (p, revoked) in self.store.grants() {
+            if let Some(t) = revoked
+                && now < t.saturating_add(REVOKED_KEEP_MS)
+                && !v.contains(&p)
+            {
+                v.push(p);
+            }
+        }
+        v
+    }
+
+    /// Whether the owner currently shares this hub with `pool`.
+    fn granted(&self, pool: &Hash) -> bool {
+        self.store
+            .grants()
+            .iter()
+            .any(|(p, r)| p == pool && r.is_none())
+    }
+
+    /// A pool this hub carries, one it's shared with, or a contact of either.
+    fn related(&self, pool: &Hash) -> bool {
+        let r = self.readable();
+        r.contains(pool)
+            || self.granted(pool)
+            || r.iter().any(|p| self.store.related_pools(p).contains(pool))
+    }
+
+    /// Appends a hub record operation (signed by the hub key) to each served pool whose
+    /// published one is stale. Returns whether one replaced an earlier record.
+    fn publish_hub_record(&mut self) -> bool {
+        let rec = self.hub_record();
+        let mut moved = false;
+        for pool in self.served() {
+            let Some(st) = self.pool_state(&pool) else {
+                continue;
+            };
+            let earlier = st.hub_record(&self.id.key).cloned();
+            if earlier.as_ref() == Some(&rec) {
+                continue;
+            }
+            let op = self.sign_op(&st, OpKind::HubRecord(rec.clone()));
+            moved |= self.append_op(&pool, op) && earlier.is_some();
+        }
+        moved
+    }
+
+    /// Erases what this hub held for pools whose sharing was revoked 7 days ago (D42).
+    fn purge_revoked(&mut self) {
+        let served = self.served();
+        let now = now_ms();
+        for (p, revoked) in self.store.grants() {
+            if let Some(t) = revoked
+                && now >= t.saturating_add(REVOKED_KEEP_MS)
+            {
+                let _ = self.store.purge_pool(&p, &served);
+            }
+        }
+    }
+
+    /// The owner's device shares this hub with a contact's pool, or stops (D42).
+    fn on_grant(&mut self, f: &Frame, pool: &Hash, role: Role) -> Result<(), (u64, &'static str)> {
+        if Some(*pool) != self.owner() || role != Role::Device {
+            return Err((frame::E_DENIED, "only the owner's devices share this hub"));
+        }
+        let target: Hash = f.get_fixed(0).map_err(|_| (frame::E_INVALID, "pool"))?;
+        let on = f.get_int(1).map_err(|_| (frame::E_INVALID, "on"))? != 0;
+        if target == *pool {
+            return Err((frame::E_INVALID, "pool"));
+        }
+        self.store
+            .set_grant(&target, on, now_ms())
+            .map_err(|_| (frame::E_INVALID, "store"))
     }
 
     // ---- Address updates for contacts (D40) -------------------------------------------
@@ -304,27 +397,28 @@ impl Hub {
     /// Owes the current log to every hub of every contact pool: they store it and pass it on
     /// to their devices, so contacts learn this hub's new address even if they were offline.
     fn owe_contacts(&mut self) {
-        let Some((owner, _)) = self.serving() else {
-            return;
-        };
+        let served = self.served();
         let now = Instant::now();
-        for pool in self.store.related_pools(&owner) {
-            if pool == owner {
-                continue;
-            }
-            let Some(st) = self.pool_state(&pool) else {
-                continue;
-            };
-            for (key, rec) in &st.hubs {
-                if st.is_active(key, Role::Hub) {
-                    self.owed.insert(
-                        *key,
-                        Owed {
-                            rec: rec.clone(),
-                            next: now,
-                            until: now + Duration::from_secs(7 * 86_400),
-                        },
-                    );
+        for home in &served {
+            for pool in self.store.related_pools(home) {
+                if served.contains(&pool) {
+                    continue;
+                }
+                let Some(st) = self.pool_state(&pool) else {
+                    continue;
+                };
+                for (key, rec) in &st.hubs {
+                    if st.is_active(key, Role::Hub) && key != &self.id.key {
+                        self.owed.insert(
+                            *key,
+                            Owed {
+                                rec: rec.clone(),
+                                pool: *home,
+                                next: now,
+                                until: now + Duration::from_secs(7 * 86_400),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -334,13 +428,13 @@ impl Hub {
     fn dispatch_couriers(&mut self) {
         let now = Instant::now();
         self.owed.retain(|_, o| o.until > now);
-        let due: Vec<(Key, HubRecord)> = self
+        let due: Vec<(Key, HubRecord, Hash)> = self
             .owed
             .iter()
             .filter(|(k, o)| o.next <= now && !self.couriers.iter().any(|c| &c.hub == *k))
-            .map(|(k, o)| (*k, o.rec.clone()))
+            .map(|(k, o)| (*k, o.rec.clone(), o.pool))
             .collect();
-        for (key, rec) in due {
+        for (key, rec, pool) in due {
             if let Some(o) = self.owed.get_mut(&key) {
                 o.next = now + Duration::from_secs(600);
             }
@@ -356,7 +450,7 @@ impl Hub {
                 continue;
             };
             self.couriers
-                .push(self.new_courier(local, target, key, &rec));
+                .push(self.new_courier(local, target, key, pool, &rec));
         }
     }
 
@@ -365,6 +459,7 @@ impl Hub {
         local: SocketAddr,
         target: SocketAddr,
         hub: Key,
+        pool: Hash,
         rec: &HubRecord,
     ) -> Courier {
         let mut rtc = Rtc::builder()
@@ -396,6 +491,7 @@ impl Hub {
         Courier {
             rtc,
             hub,
+            pool,
             target,
             fp: rec.fp,
             chan: None,
@@ -409,10 +505,10 @@ impl Hub {
     fn poll_couriers(&mut self) -> bool {
         let now = Instant::now();
         let mut busy = false;
-        let owner_log = self.owner().and_then(|o| self.store.pool_log(&o));
-        let pool = self.owner().unwrap_or([0; 32]);
         let mut delivered = vec![];
         for i in 0..self.couriers.len() {
+            let pool = self.couriers[i].pool;
+            let owner_log = self.store.pool_log(&pool);
             let c = &mut self.couriers[i];
             let _ = c.rtc.handle_input(Input::Timeout(now));
             loop {
@@ -512,12 +608,13 @@ impl Hub {
     fn after_pool_change(&mut self, pool: &Hash, log: &[u8]) {
         let f = Frame::new(frame::OPS_AT).bytes(log.to_vec());
         let related = self.store.related_pools(pool);
+        let served = self.served();
         let targets: Vec<SocketAddr> = self
             .sessions
             .iter()
             .filter(|(_, s)| match &s.auth {
                 Auth::Member { pool: p, .. } => {
-                    p == pool || related.contains(p) || Some(*p) == self.owner()
+                    p == pool || related.contains(p) || served.contains(p)
                 }
                 Auth::Guest { pool: p, .. } => p == pool,
                 Auth::None => false,
@@ -810,6 +907,7 @@ impl Hub {
         self.dispatch_couriers();
         if Instant::now() >= self.next_daily {
             self.next_daily = Instant::now() + Duration::from_secs(86_400);
+            self.purge_revoked();
             if let Some(days) = self
                 .store
                 .setting("retention_days")
@@ -850,10 +948,11 @@ impl Hub {
                     frame::OPS => self.on_ops(addr, &f, &pool),
                     frame::SUB => self.on_sub(addr, &f, &pool),
                     frame::DM => self.on_dm(&f, &pool, role),
+                    frame::GRANT => self.on_grant(&f, &pool, role),
                     frame::MSG => self.on_msg(addr, &f, &pool, role),
                     frame::ROSTER => self.on_roster(addr, &f, &pool),
                     frame::ISSUE => self.on_issue(&f, &key, &pool, role),
-                    frame::BLOB_PUT => self.on_blob_put(addr, &f),
+                    frame::BLOB_PUT => self.on_blob_put(addr, &f, &pool),
                     frame::BLOB_GET => self.on_blob_get(addr, &f),
                     frame::SIGNAL => self.on_signal(&f, &key, &pool),
                     frame::ADMIN => self.on_admin(addr, &f, &pool, role),
@@ -919,11 +1018,7 @@ impl Hub {
         let log = encode_log(&chosen);
         if self.store.pool_log(pool).as_deref() != Some(&log[..]) {
             let known = self.store.pool_log(pool).is_some();
-            let related = self.owner() == Some(*pool)
-                || self
-                    .owner()
-                    .is_some_and(|o| self.store.related_pools(&o).contains(pool));
-            if known || related {
+            if known || self.related(pool) {
                 let _ = self.store.put_pool_log(pool, &log);
                 self.after_pool_change(pool, &log);
             }
@@ -954,22 +1049,21 @@ impl Hub {
             device_invite: None,
             pairing: false,
         };
-        if let (Some((owner, _)), Some(st)) = (&serving, &state) {
-            let related = a.pool == *owner || self.store.related_pools(owner).contains(&a.pool);
-            if related {
-                if st.is_active(&a.key, Role::Device) {
-                    auth = Auth::Member {
-                        key: a.key,
-                        pool: a.pool,
-                        role: Role::Device,
-                    };
-                } else if st.is_active(&a.key, Role::Hub) {
-                    auth = Auth::Member {
-                        key: a.key,
-                        pool: a.pool,
-                        role: Role::Hub,
-                    };
-                }
+        if let (Some(_), Some(st)) = (&serving, &state)
+            && self.related(&a.pool)
+        {
+            if st.is_active(&a.key, Role::Device) {
+                auth = Auth::Member {
+                    key: a.key,
+                    pool: a.pool,
+                    role: Role::Device,
+                };
+            } else if st.is_active(&a.key, Role::Hub) {
+                auth = Auth::Member {
+                    key: a.key,
+                    pool: a.pool,
+                    role: Role::Hub,
+                };
             }
         }
         let owner_log = serving
@@ -1002,13 +1096,20 @@ impl Hub {
         let Some((owner, _)) = self.serving() else {
             return;
         };
+        let readable = self.readable();
+        // A pool this hub carries is at home here; anyone else is the owner's contact.
+        let home = if readable.contains(pool) {
+            *pool
+        } else {
+            owner
+        };
         let convs: Vec<Conv> = self
             .store
             .convs_of(pool)
             .into_iter()
-            .filter(|c| self.store.is_member(&c.id, &owner))
+            .filter(|c| readable.iter().any(|r| self.store.is_member(&c.id, r)))
             .collect();
-        let mut pools: Vec<Hash> = vec![owner];
+        let mut pools: Vec<Hash> = vec![home];
         for c in &convs {
             for m in self.store.members(&c.id, false) {
                 if !pools.contains(&m) {
@@ -1023,9 +1124,11 @@ impl Hub {
                 self.send(addr, &Frame::new(frame::OPS_AT).bytes(log));
             }
         }
-        if pool == &owner && role == Role::Device {
+        if pool == &home && role == Role::Device {
             for op in self.store.proposals() {
-                self.send(addr, &Frame::new(frame::PROPOSAL).bytes(op).bytes(vec![]));
+                if Op::decode(&op).is_ok_and(|o| &o.body.pool == pool) {
+                    self.send(addr, &Frame::new(frame::PROPOSAL).bytes(op).bytes(vec![]));
+                }
             }
         }
     }
@@ -1111,9 +1214,9 @@ impl Hub {
         f: &Frame,
         auth: &Auth,
     ) -> Result<(), (u64, &'static str)> {
-        let (owner, owner_st) = self
-            .serving()
-            .ok_or((frame::E_DENIED, "this hub isn't paired yet"))?;
+        if self.serving().is_none() {
+            return Err((frame::E_DENIED, "this hub isn't paired yet"));
+        }
         let Auth::Guest { key, pool, log, .. } = auth.clone() else {
             return Err((frame::E_DENIED, ""));
         };
@@ -1121,6 +1224,15 @@ impl Hub {
         let inv = self
             .store
             .invite(&token)
+            .ok_or((frame::E_DENIED, "unknown invite"))?;
+        // The pool whose device issued it: the owner's, or one this hub is shared with (D42).
+        let (owner, owner_st) = self
+            .served()
+            .into_iter()
+            .filter_map(|p| self.pool_state(&p).map(|st| (p, st)))
+            .find(|(_, st)| {
+                <[u8; 32]>::try_from(inv.issued_by.as_slice()).is_ok_and(|k| st.key_known(&k))
+            })
             .ok_or((frame::E_DENIED, "unknown invite"))?;
         if inv.used {
             return Err((
@@ -1235,15 +1347,22 @@ impl Hub {
         let now = now_ms();
         // Which pool's state this proposal applies to, and whether the sender may propose it.
         let (state, pairing, token) = match auth {
+            // A device of a pool this hub serves; or of a pool it's shared with, adding this hub.
             Auth::Member {
                 pool,
                 role: Role::Device,
                 ..
-            } if Some(*pool) == self.owner() && target == *pool => (
-                self.pool_state(pool).ok_or((frame::E_INVALID, "pool"))?,
-                false,
-                None,
-            ),
+            } if target == *pool
+                && (self.served().contains(pool)
+                    || (self.granted(pool)
+                        && matches!(&op.body.kind, OpKind::AddKey { key, role: Role::Hub } if *key == self.id.key))) =>
+            {
+                (
+                    self.pool_state(pool).ok_or((frame::E_INVALID, "pool"))?,
+                    false,
+                    None,
+                )
+            }
             Auth::Guest {
                 key,
                 pool,
@@ -1309,6 +1428,7 @@ impl Hub {
                 } else {
                     self.pool_ops(&target)
                 };
+                let adds_this_hub = matches!(&op.body.kind, OpKind::AddKey { key, role: Role::Hub } if *key == self.id.key);
                 ops.push(op);
                 let log = encode_log(&ops);
                 let _ = self.store.put_pool_log(&target, &log);
@@ -1333,6 +1453,18 @@ impl Hub {
                     let log = self.store.pool_log(&target).unwrap_or_default();
                     self.send(&addr, &Frame::new(frame::OPS_AT).bytes(log));
                 } else {
+                    // Added to a pool it's shared with (D42): carry that pool's own
+                    // conversation, and publish this hub's addresses there.
+                    if adds_this_hub {
+                        let own = Conv {
+                            id: saymore_core::msg::dm_id(&target, &target),
+                            kind: 1,
+                            data: vec![],
+                        };
+                        let _ = self.store.add_conv(&own, &[target], now);
+                        self.publish_hub_record();
+                    }
+                    let log = self.store.pool_log(&target).unwrap_or(log);
                     self.after_pool_change(&target, &log);
                     // A device that just joined becomes a member.
                     let joined: Vec<SocketAddr> = self
@@ -1416,13 +1548,13 @@ impl Hub {
     /// Registers a 1:1 conversation between the owner pool and a contact, at an own device's
     /// request.
     fn on_dm(&mut self, f: &Frame, pool: &Hash, role: Role) -> Result<(), (u64, &'static str)> {
-        let (owner, _) = self.serving().ok_or((frame::E_DENIED, "not serving"))?;
-        if *pool != owner || role != Role::Device {
+        if !self.served().contains(pool) || role != Role::Device {
             return Err((
                 frame::E_DENIED,
                 "only your own devices can add conversations",
             ));
         }
+        let owner = *pool;
         let log = f.get_bytes(0).map_err(|_| (frame::E_INVALID, "log"))?;
         let peer = decode_log(log)
             .and_then(|ops| replay(&ops, now_ms()))
@@ -1447,7 +1579,10 @@ impl Hub {
         f: &Frame,
         pool: &Hash,
     ) -> Result<(), (u64, &'static str)> {
-        let (owner, _) = self.serving().ok_or((frame::E_DENIED, "not serving"))?;
+        let readable = self.readable();
+        if readable.is_empty() {
+            return Err((frame::E_DENIED, "not serving"));
+        }
         let mut i = 0;
         while i + 1 < f.vals.len() {
             let conv: Hash = f.get_fixed(i).map_err(|_| (frame::E_INVALID, "conv"))?;
@@ -1455,7 +1590,7 @@ impl Hub {
             i += 2;
             // Members who left keep read access to what was sent before they left.
             let allowed = self.store.members(&conv, false).contains(pool)
-                && self.store.is_member(&conv, &owner);
+                && readable.iter().any(|r| self.store.is_member(&conv, r));
             if !allowed {
                 continue;
             }
@@ -1489,7 +1624,10 @@ impl Hub {
         bytes: &[u8],
         from_pool: Option<&Hash>,
     ) -> Result<Option<(Hash, u64)>, (u64, &'static str)> {
-        let (owner, _) = self.serving().ok_or((frame::E_DENIED, "not serving"))?;
+        let served = self.served();
+        if served.is_empty() {
+            return Err((frame::E_DENIED, "not serving"));
+        }
         let m = Message::decode(bytes).map_err(|_| (frame::E_INVALID, "message"))?;
         if let Some(p) = from_pool
             && &m.pool != p
@@ -1502,7 +1640,7 @@ impl Hub {
         self.store
             .conv(&m.conv)
             .ok_or((frame::E_UNKNOWN, "unknown conversation"))?;
-        if !self.store.is_member(&m.conv, &owner) {
+        if !served.iter().any(|p| self.store.is_member(&m.conv, p)) {
             return Err((frame::E_DENIED, "this hub doesn't serve that conversation"));
         }
         if !self.store.is_member(&m.conv, &m.pool) {
@@ -1616,7 +1754,7 @@ impl Hub {
         pool: &Hash,
         role: Role,
     ) -> Result<(), (u64, &'static str)> {
-        if Some(*pool) != self.owner() || role != Role::Device {
+        if !self.served().contains(pool) || role != Role::Device {
             return Err((
                 frame::E_DENIED,
                 "only your own devices can issue invites here",
@@ -1634,8 +1772,15 @@ impl Hub {
             .map_err(|_| (frame::E_INVALID, "store"))
     }
 
-    fn on_blob_put(&mut self, addr: SocketAddr, f: &Frame) -> Result<(), (u64, &'static str)> {
+    fn on_blob_put(
+        &mut self,
+        addr: SocketAddr,
+        f: &Frame,
+        pool: &Hash,
+    ) -> Result<(), (u64, &'static str)> {
         let hash: Hash = f.get_fixed(0).map_err(|_| (frame::E_INVALID, "hash"))?;
+        // Whose it is, so ending a shared hub's use erases it (D42).
+        self.store.add_blob_pool(&hash, pool);
         let offset = f.get_int(1).map_err(|_| (frame::E_INVALID, "offset"))?;
         let total = f.get_int(2).map_err(|_| (frame::E_INVALID, "total"))?;
         let data = f.get_bytes(3).map_err(|_| (frame::E_INVALID, "data"))?;

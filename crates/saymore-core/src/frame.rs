@@ -56,6 +56,10 @@ pub const PING: u8 = 17;
 /// conversation's hub learns of it this way, so both people's hubs carry it (D8) and take the
 /// other's address updates (D40).
 pub const DM: u8 = 18;
+/// `[pool on]`: the owner's device shares this hub with a contact's pool (on = 1) or stops
+/// (on = 0). That pool's devices may then add the hub to their pool, and it serves them like
+/// its owner (D42).
+pub const GRANT: u8 = 19;
 
 // Hub → client.
 /// `[hub attest, hub pool log, conv list, participant logs...]`

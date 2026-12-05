@@ -22,6 +22,7 @@ export const CALL_LEAVE = 15;
 export const CALL_ANSWER = 16;
 export const PING = 17;
 export const DM = 18;
+export const GRANT = 19;
 export const WELCOME = 101;
 export const ERROR = 102;
 export const MSG_AT = 103;

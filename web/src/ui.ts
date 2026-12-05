@@ -10,7 +10,7 @@ import { startSync, stopSync, syncActive, syncAttached, syncElement, syncJoining
 import { deviceLockAvailable, newRecoveryCode } from './keys.ts';
 import { renderQrCodeSvg } from './qr.ts';
 import { renderSigilSvg } from './sigil.ts';
-import { type Invite, hex, unhex } from './wire.ts';
+import { type Invite, type Ticket, hex, unhex } from './wire.ts';
 
 type Screen =
   | { t: 'home' }
@@ -553,7 +553,11 @@ function info(id: string): string {
     const ct = app.contacts.get(c.peer!);
     return frame({
       title: 'Contact',
-      body: `<div class="who">${sigil(c.peer!, 64)}${hashRows(c.peer!)}</div><label>Name (only you see it)<input id="rename" value="${esc(ct?.name ?? '')}"></label>${rr}`,
+      body: `<div class="who">${sigil(c.peer!, 64)}${hashRows(c.peer!)}</div><label>Name (only you see it)<input id="rename" value="${esc(ct?.name ?? '')}"></label>${rr}${
+        A.ownedHubs().length && ct
+          ? `<label class="row check"><input type="checkbox" data-action="share-hub" ${ct.shareHub ? 'checked' : ''}><span class="row-text"><span>Let ${esc(ct.name)} use my hub</span><span class="sub">Your hub can’t read their conversations, but it sees when they’re active and who they talk with.</span></span></label>`
+          : ''
+      }`,
       footer: btn('Save name', 'rename', '', 'primary'),
     });
   }
@@ -582,7 +586,7 @@ function settings(): string {
       ${nav('Security', 'security', `${ui.lockAvailable ? (A.lockKind() === 'device' ? 'Device lock on · ' : 'Device lock off · ') : ''}Recovery code ${st?.recovery ? 'set' : 'not set'}`)}
       ${nav('Devices', 'devices', `${devs} device${devs === 1 ? '' : 's'}`)}
       ${nav('Sync preferences', 'prefs', `Recent conversations: ${weeks ? `${weeks} week${weeks === 1 ? '' : 's'}` : 'everything'}`)}
-      ${nav('Hubs', 'hubs', hubsN ? `${hubsN} hub${hubsN === 1 ? '' : 's'}` : 'None installed')}
+      ${nav('Hubs', 'hubs', hubsN ? `${hubsN} hub${hubsN === 1 ? '' : 's'}` : 'None')}
     </nav>`,
   });
 }
@@ -643,22 +647,26 @@ function pairScreen(inv: Invite): string {
 }
 
 function hubs(why?: string): string {
-  const st = A.myState()!;
-  const rows = st.hubs
-    .map((h) => {
-      const k = hex(h.key);
-      const adm = app.hubAdmin.get(k);
-      const s = A.hubState(k);
-      const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
-      return `<li class="hub"><p><b>${esc(h.rec.addrs.join(', '))}</b> port ${h.rec.port} <span class="dot ${s === 'open' ? 'on' : ''}"></span> ${s === 'open' ? 'online' : 'offline'}</p>
+  // Every hub this identity can use, in the order they were added: its own, and those contacts
+  // share with it (D42). The device uses one at a time, kept while it works.
+  const inUse = A.ownHubOrder();
+  const off = A.offeredHubs().filter((o) => !inUse.some((t) => A.eq(t.hub, o.ticket.hub)));
+  const row = (t: Ticket, from: string | undefined, on: boolean): string => {
+    const k = hex(t.hub);
+    const adm = app.hubAdmin.get(k);
+    const s = A.hubState(k);
+    const status = !on ? 'not used' : k === app.primaryHub ? (s === 'open' ? 'in use' : 'connecting') : 'standby';
+    const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
+    const head = `<p><b>${from ? `Shared by ${esc(A.memberName(from))}` : 'Your hub'}</b> <span class="dot ${on && s === 'open' ? 'on' : ''}"></span> ${status}</p><p class="sub">${esc(t.rec.addrs.join(', '))} · port ${t.rec.port}</p>`;
+    if (from)
+      return `<li class="hub">${head}<label class="row check"><input type="checkbox" data-action="use-hub" data-key="${k}" ${on ? 'checked' : ''}><span class="row-text"><span>Use this hub</span><span class="sub">${esc(A.memberName(from))} can’t read your conversations, but their hub sees when you’re active and who you talk with.</span></span></label></li>`;
+    return `<li class="hub">${head}
         ${adm ? `<p class="sub">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')}</p>` : ''}
         ${adm ? `<label>Keep history (days, 0 = forever)<input id="ret-${k}" value="${esc(adm.retention_days || '0')}"></label>` : ''}
         <div class="pair-row">${adm ? btn('Save', 'hub-save', `data-key="${k}"`) : s === 'open' ? btn('Details', 'hub-admin', `data-key="${k}"`) : ''}${btn('Remove', 'hub-remove', `data-key="${k}"`, 'danger')}</div></li>`;
-    })
-    .join('');
-  const intro = rows
-    ? `<ul class="list">${rows}</ul>`
-    : `<p>${HUB_NEEDED}</p>`;
+  };
+  const rows = [...inUse.map((t) => row(t, A.sharedBy(hex(t.hub)), true)), ...off.map((o) => row(o.ticket, o.from, false))].join('');
+  const intro = rows ? `<ul class="list">${rows}</ul>` : `<p>${HUB_NEEDED}</p>`;
   return frame({
     title: 'Hubs',
     body: `${why ? `<p class="note">${esc(why)}</p>` : ''}${intro}
@@ -770,7 +778,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       return pop();
     case 'go':
       if (d.go === 'info' && s.t === 'conv') return push({ t: 'info', conv: s.id });
-      if (d.go === 'hubs') for (const h of A.myState()?.hubs ?? []) A.refreshHubAdmin(hex(h.key));
+      if (d.go === 'hubs') for (const t of A.ownedHubs()) A.refreshHubAdmin(hex(t.hub));
       return push(GO[d.go!]());
     case 'onb':
       ui.onboarding = d.step as typeof ui.onboarding;
@@ -902,6 +910,14 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
         else await A.renameChannel(c.id, val('rename'));
         A.notify('Saved.');
       });
+    case 'use-hub':
+      return guarded(async () => void (await A.setHubUse(d.key!, (el as HTMLInputElement).checked)));
+    case 'share-hub':
+      if (s.t === 'info') {
+        const peer = app.convs.get(s.conv)?.peer;
+        if (peer) return guarded(async () => void (await A.setShareHub(peer, (el as HTMLInputElement).checked)));
+      }
+      return;
     case 'toggle-rr':
       if (s.t === 'info') await A.setReadReceipts(s.conv, (el as HTMLInputElement).checked);
       return;
