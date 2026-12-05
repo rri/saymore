@@ -10,6 +10,8 @@ import { blake3, checkInvite, checkMessage, checkReply, checkRoster, compare, dm
 import * as db from './db.ts';
 import * as F from './frames.ts';
 import { type ConnState, HubConn, type Me } from './hubconn.ts';
+import { openFile, seal, sealFile } from './e2e.ts';
+import { ensureKeys, loadKeyring, onRetry, openContent, rotatePoolBox, sealContent } from './keyring.ts';
 import { type StoredKey, createKey, importSeed, random, recoveryKey, relock, signWith, unlock } from './keys.ts';
 import {
   type Bytes,
@@ -112,6 +114,10 @@ export interface Msg {
   read?: boolean;
   /// Hubs known to hold this message.
   hubs?: string[];
+  /// The readable content (D41): opened from the sealed message, or as sent.
+  plain?: Content;
+  /// Sealed with a key this device doesn't hold yet; opened when it arrives.
+  locked?: boolean;
 }
 export interface Issued {
   secret: string;
@@ -222,6 +228,7 @@ export async function load(): Promise<void> {
   app.fetchSettings = { weeks: fs?.weeks ?? 2, limit: fs?.limit ?? true };
   app.deviceNames = (await db.get<Record<string, string>>('kv', 'device-names')) ?? {};
   app.issued = (await db.get<Issued[]>('kv', 'issued')) ?? [];
+  await loadKeyring();
   for (const k of await db.keys('pools')) {
     const log = await db.get<Bytes>('pools', k);
     if (!log) continue;
@@ -257,6 +264,7 @@ export async function unlockApp(pin?: string): Promise<void> {
   changed();
   void db.requestPersistence();
   checkOwnStatus();
+  void ensureKeys();
   connectHubs();
 }
 
@@ -364,7 +372,10 @@ export async function setPoolLog(pool: string, log: Bytes): Promise<boolean> {
   }
   app.pools.set(pool, { log, st });
   await db.put('pools', pool, log);
-  if (pool === app.identity?.pool) checkOwnStatus();
+  if (pool === app.identity?.pool) {
+    checkOwnStatus();
+    void ensureKeys();
+  }
   changed();
   return true;
 }
@@ -400,7 +411,7 @@ export function acceptsAuthor(st: PoolState, key: Bytes, ts: number): boolean {
 
 // ---- pool operations ------------------------------------------------------------------------
 
-async function newOp(kind: OpKind, extraSigners: { key: CryptoKey; pub: Bytes }[] = []): Promise<Op> {
+export async function newOp(kind: OpKind, extraSigners: { key: CryptoKey; pub: Bytes }[] = []): Promise<Op> {
   const st = myState()!;
   const body = { pool: st.pool, prev: st.head, seq: st.seq + 1, ts: Math.max(Date.now(), st.headTs), kind };
   const b = encodeOpBody(body);
@@ -412,7 +423,7 @@ async function newOp(kind: OpKind, extraSigners: { key: CryptoKey; pub: Bytes }[
 
 /// Applies a complete operation locally and pushes the new log to every own hub; an
 /// operation still needing signatures goes out as a proposal.
-async function submitOp(op: Op): Promise<void> {
+export async function submitOp(op: Op): Promise<void> {
   const cur = app.pools.get(myPool())!;
   const ops = [...decodeLog(cur.log), encodeOp(op)];
   const log = encodeLog(ops);
@@ -506,6 +517,8 @@ export async function joinWith(log: Bytes, seed: Bytes): Promise<void> {
 
 export async function suspendKey(target: Bytes): Promise<void> {
   await submitOp(await newOp({ t: 'suspend', target }));
+  // A new pool box key the suspended device never gets (D41).
+  if (myState()?.suspensions.some((x) => eq(x.target, target))) await rotatePoolBox(target);
 }
 
 export async function contestSuspension(): Promise<void> {
@@ -913,35 +926,62 @@ export async function ingestMessage(conv: Conv, bytes: Bytes, from: { hub?: HubC
   } else {
     const mine = pool === myPool();
     const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool, status: from.fetched?.status ?? (mine ? 'hub' : 'received'), hubs: c ? [c.key] : [], read: from.fetched?.read };
+    const plain = await openContent(conv, m);
+    if (plain) msg.plain = plain;
+    else msg.locked = true;
     replicate(conv, msg);
     list.push(msg);
     list.sort((a, b) => a.ts - b.ts);
     app.msgs.set(convId, list);
     await db.put('msgs', id, msg);
-    const c2 = m.content;
-    if (c2.t === 'sync') {
-      if (mine && convId === selfConvId()) await applySync(c2.data);
-    } else if (c2.t === 'delivered' || c2.t === 'read') {
-      for (const ref of c2.ids) {
-        const target = list.find((x) => x.id === hex(ref) && x.pool === myPool());
-        if (target && (target.status !== 'read' || c2.t === 'read')) {
-          target.status = c2.t === 'read' ? 'read' : target.status === 'read' ? 'read' : 'delivered';
-          await db.put('msgs', target.id, target);
-        }
-      }
-    } else if (c2.t === 'leave') {
-      if (!conv.left.includes(pool)) conv.left.push(pool);
-    } else if (!mine) {
-      if (!msg.read) conv.unread++;
-      conv.last = Math.max(conv.last, m.ts);
-      if (c) queueReceipt(convId, id);
-    } else {
-      conv.last = Math.max(conv.last, m.ts);
-    }
+    if (plain) await takeContent(conv, msg, plain, !!c);
   }
   await saveConv(conv);
   return true;
 }
+
+/// Acts on a message's content once it's readable: device sync, receipts, unread counts.
+async function takeContent(conv: Conv, msg: Msg, c2: Content, fromHub: boolean): Promise<void> {
+  const mine = msg.pool === myPool();
+  if (c2.t === 'sync') {
+    if (mine && conv.id === selfConvId()) await applySync(c2.data);
+  } else if (c2.t === 'delivered' || c2.t === 'read') {
+    for (const ref of c2.ids) {
+      const target = (app.msgs.get(conv.id) ?? []).find((x) => x.id === hex(ref) && x.pool === myPool());
+      if (target && (target.status !== 'read' || c2.t === 'read')) {
+        target.status = c2.t === 'read' ? 'read' : target.status === 'read' ? 'read' : 'delivered';
+        await db.put('msgs', target.id, target);
+      }
+    }
+  } else if (c2.t === 'leave') {
+    if (!conv.left.includes(msg.pool)) conv.left.push(msg.pool);
+  } else if (c2.t === 'keys') {
+    /* taken in by openContent */
+  } else {
+    conv.last = Math.max(conv.last, msg.ts);
+    if (!mine) {
+      if (!msg.read) conv.unread++;
+      if (fromHub) queueReceipt(conv.id, msg.id);
+    }
+  }
+}
+
+/// A message that arrived before its key, opened now that the key is here.
+onRetry(async (msg) => {
+  const conv = app.convs.get(msg.conv);
+  if (!conv || !msg.locked) return;
+  const plain = await openContent(conv, decodeMessage(msg.bytes));
+  if (!plain) return;
+  msg.plain = plain;
+  msg.locked = false;
+  await db.put('msgs', msg.id, msg);
+  await takeContent(conv, msg, plain, msg.status === 'received');
+  await saveConv(conv);
+  changed();
+});
+
+/// A message's readable content (as sealed, while its key is missing).
+export const contentOf = (m: Msg): Content => m.plain ?? decodeMessage(m.bytes).content;
 
 const rank = (s: Msg['status']): number => ['pending', 'received', 'hub', 'delivered', 'read'].indexOf(s);
 
@@ -990,17 +1030,19 @@ export async function setReadReceipts(convId: string, on: boolean): Promise<void
 }
 
 export function isVisible(m: Msg): boolean {
-  const t = decodeMessage(m.bytes).content.t;
+  const t = contentOf(m).t;
   return t === 'text' || t === 'attachment' || t === 'private-invite' || t === 'leave';
 }
 
 export async function send(convId: string, content: Content): Promise<Msg> {
-  const m: Omit<Message, 'sig'> = { conv: unhex(convId), pool: unhex(myPool()), author: myPub(), ts: Date.now(), content };
+  const env = { conv: unhex(convId), pool: unhex(myPool()), author: myPub(), ts: Date.now() };
+  // Sealed on this device (D41): hubs store only ciphertext.
+  const m: Omit<Message, 'sig'> = { ...env, content: await sealContent(app.convs.get(convId)!, env, content) };
   const sig = await sign(TAG_MSG, messageBody(m));
   const bytes = encodeMessage({ ...m, sig });
   const id = hex(checkMessage(bytes));
-  const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool: myPool(), status: 'pending' };
-  const visible = content.t !== 'delivered' && content.t !== 'read' && content.t !== 'sync';
+  const msg: Msg = { id, conv: convId, bytes, ts: m.ts, pool: myPool(), status: 'pending', plain: content };
+  const visible = content.t !== 'delivered' && content.t !== 'read' && content.t !== 'sync' && content.t !== 'keys';
   if (visible) {
     const list = app.msgs.get(convId) ?? [];
     list.push(msg);
@@ -1028,7 +1070,7 @@ async function flushOutbox(): Promise<void> {
 }
 
 export function decoded(m: Msg): Message {
-  return decodeMessage(m.bytes);
+  return { ...decodeMessage(m.bytes), content: contentOf(m) };
 }
 
 // ---- invites --------------------------------------------------------------------------------
@@ -1251,11 +1293,13 @@ export async function sendFile(convId: string, file: File): Promise<void> {
   const hubs = convHubs(conv);
   if (!hubs.length) throw new Error('No hub for this conversation is online.');
   if (file.size > MAX_ATTACHMENT) throw new Error('Files can be up to 100 MB.');
-  const data = new Uint8Array(await file.arrayBuffer());
+  const plain = new Uint8Array(await file.arrayBuffer());
+  // Encrypted under its own key (D41); the hub stores and checks the ciphertext's hash.
+  const { key: fileKey, ct: data } = await sealFile(plain);
   const hash = blake3(data);
   const key = hex(hash);
   app.transfers.set(key, { done: 0, total: data.length });
-  await db.put('blobs', key, new Blob([data], { type: file.type }));
+  await db.put('blobs', key, new Blob([plain], { type: file.type }));
   for (const h of hubs) {
     for (let off = 0; off < data.length || off === 0; off += F.CHUNK) {
       await h.drain();
@@ -1266,13 +1310,28 @@ export async function sendFile(convId: string, file: File): Promise<void> {
     }
   }
   app.transfers.delete(key);
-  await send(convId, { t: 'attachment', hash, size: data.length, mime: file.type || 'application/octet-stream', name: file.name });
+  await send(convId, { t: 'attachment', hash, size: plain.length, mime: file.type || 'application/octet-stream', name: file.name, key: fileKey });
 }
 
-const downloads = new Map<string, { parts: Bytes[]; got: number; total: number; mime: string; resolve: (u: string) => void; reject: (e: Error) => void; hub: HubConn }>();
+/// Whether `data`, a file as the user sees it, is the attachment named by `hash` (the hash of
+/// its ciphertext): encrypting it again under its key gives the same bytes.
+export async function blobMatches(hash: Bytes, data: Bytes): Promise<boolean> {
+  if (hex(blake3(data)) === hex(hash)) return true;
+  for (const list of app.msgs.values())
+    for (const m of list) {
+      const c = m.plain;
+      if (c?.t === 'attachment' && c.key && eq(c.hash, hash)) {
+        const { ct } = await seal(c.key, data, new TextEncoder().encode('saymore/file/1'), new Uint8Array(12));
+        return hex(blake3(ct)) === hex(hash);
+      }
+    }
+  return false;
+}
+
+const downloads = new Map<string, { parts: Bytes[]; got: number; total: number; mime: string; fileKey?: Bytes; resolve: (u: string) => void; reject: (e: Error) => void; hub: HubConn }>();
 
 /// Fetches an attachment from a hub, checks its BLAKE3 hash, and returns an object URL.
-export async function blobUrl(convId: string, hash: Bytes, mime: string): Promise<string> {
+export async function blobUrl(convId: string, hash: Bytes, mime: string, fileKey?: Bytes): Promise<string> {
   const key = hex(hash);
   const known = app.blobUrls.get(key);
   if (known) return known;
@@ -1290,7 +1349,7 @@ export async function blobUrl(convId: string, hash: Bytes, mime: string): Promis
   for (const hub of hubs) {
     try {
       return await new Promise<string>((resolve, reject) => {
-        downloads.set(key, { parts: [], got: 0, total: 0, mime, resolve, reject, hub });
+        downloads.set(key, { parts: [], got: 0, total: 0, mime, fileKey, resolve, reject, hub });
         const err = waitFor(hub, [F.ERROR], 15_000);
         err.then((f) => reject(new Error(new TextDecoder().decode(f.vals[1] as Bytes)))).catch(() => undefined);
         hub.send({ t: F.BLOB_GET, vals: [hash, 0] });
@@ -1324,12 +1383,23 @@ function onBlobData(f: Frame): void {
     d.reject(new Error('The attachment doesn’t match its hash.'));
     return;
   }
-  const blob = new Blob([all as Uint8Array<ArrayBuffer>], { type: d.mime });
-  void db.put('blobs', key, blob);
-  const u = URL.createObjectURL(blob);
-  app.blobUrls.set(key, u);
-  d.resolve(u);
-  changed();
+  void (async () => {
+    let plain = all;
+    if (d.fileKey) {
+      try {
+        plain = await openFile(d.fileKey, all);
+      } catch {
+        d.reject(new Error('The attachment couldn’t be decrypted.'));
+        return;
+      }
+    }
+    const blob = new Blob([plain as Uint8Array<ArrayBuffer>], { type: d.mime });
+    void db.put('blobs', key, blob);
+    const u = URL.createObjectURL(blob);
+    app.blobUrls.set(key, u);
+    d.resolve(u);
+    changed();
+  })();
 }
 
 // ---- hub administration ---------------------------------------------------------------------

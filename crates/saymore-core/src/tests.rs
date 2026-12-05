@@ -627,3 +627,97 @@ fn golden_vectors_are_current() {
         _ => panic!("tests/vectors.json is out of date; rerun with SAYMORE_WRITE_VECTORS=1"),
     }
 }
+
+#[test]
+fn one_device_admits_and_changes_hubs_alone() {
+    // Two voting devices: quorum is 2, but an admit or a hub change needs only one (round 4).
+    let mut log = two_device_pool();
+    log.push(
+        3000,
+        OpKind::Admit {
+            key: pk(40),
+            expiry: 9000,
+        },
+        &[1, 40],
+    )
+    .unwrap();
+    log.push(
+        3001,
+        OpKind::AddKey {
+            key: pk(41),
+            role: Role::Hub,
+        },
+        &[2, 41],
+    )
+    .unwrap();
+    let st = log
+        .push(3002, OpKind::RemoveKey { key: pk(41) }, &[1])
+        .unwrap();
+    assert!(!st.is_active(&pk(41), Role::Hub));
+    // A device still needs quorum.
+    assert_eq!(
+        log.push(
+            3003,
+            OpKind::AddKey {
+                key: pk(42),
+                role: Role::Device
+            },
+            &[1, 42],
+        ),
+        Err(Error::NoQuorum)
+    );
+}
+
+#[test]
+fn box_keys_are_set_by_one_active_device() {
+    let mut log = two_device_pool();
+    log.push(3000, OpKind::DeviceBox { key: [7; 32] }, &[2])
+        .unwrap();
+    let pb = |k: u8| OpKind::PoolBox {
+        key: [k; 32],
+        eph: [9; 32],
+        wraps: vec![(pk(1), [3; 48]), (pk(2), [4; 48])],
+    };
+    let st = log.push(3001, pb(5), &[1]).unwrap();
+    assert_eq!(st.boxes, vec![[5; 32]]);
+    // Repeating the current key (new wraps) doesn't add a key; a new one does.
+    let st = log.push(3002, pb(5), &[2]).unwrap();
+    assert_eq!(st.boxes.len(), 1);
+    let st = log.push(3003, pb(6), &[2]).unwrap();
+    assert_eq!(st.boxes, vec![[5; 32], [6; 32]]);
+    // Two signers, or a key that isn't an active device, are refused.
+    assert_eq!(log.push(3004, pb(8), &[1, 2]), Err(Error::BadSigners));
+    assert_eq!(log.push(3004, pb(8), &[50]), Err(Error::BadSigners));
+    // Round trip through the log encoding.
+    let ops = decode_log(&encode_log(&log.ops)).unwrap();
+    assert_eq!(ops, log.ops);
+}
+
+#[test]
+fn hubs_accept_only_sealed_content() {
+    let sealed = Content::Sealed {
+        kid: [1; 16],
+        nonce: [2; 12],
+        ct: vec![3; 40],
+    };
+    let keys = Content::Keys {
+        kid: [1; 16],
+        eph: [4; 32],
+        wraps: vec![([5; 32], [6; 32], [7; 48])],
+    };
+    assert!(sealed.hub_visible() && keys.hub_visible() && Content::Leave.hub_visible());
+    assert!(!Content::Text("hi".into()).hub_visible());
+    for content in [sealed, keys] {
+        let body = Message {
+            conv: [1; 32],
+            pool: pool_id(&pk(1)),
+            author: pk(1),
+            ts: 5,
+            content,
+            sig: [0; 64],
+        };
+        let sig = sign(1, TAG_MSG, &body.body());
+        let m = Message { sig, ..body };
+        assert_eq!(Message::decode(&m.encode()).unwrap(), m);
+    }
+}

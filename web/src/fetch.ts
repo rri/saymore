@@ -14,8 +14,9 @@
 
 import * as A from './app.ts';
 import { app } from './app.ts';
-import { blake3, replayPool, verify } from './core.ts';
+import { replayPool, verify } from './core.ts';
 import * as db from './db.ts';
+import { exportKeys, importKeys } from './keyring.ts';
 import { signWith } from './keys.ts';
 import { type Bytes, Reader, Role, concat, decodeMessage, decodeOp, eq, encodeOp, hex, isSuspended, unhex } from './wire.ts';
 
@@ -60,6 +61,8 @@ interface Meta {
   answer?: string;
   /// What the sender fetched from the receiver (the second fetch reports the first).
   results?: Results;
+  /// The identity's encryption keys (D41): pool box keys and conversation keys.
+  keys?: ReturnType<typeof exportKeys>;
 }
 
 export interface Payload {
@@ -170,7 +173,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
       }
       msgs.push(m.bytes);
       msgMeta.push([m.status, m.read ? 1 : 0]);
-      const ct = decodeMessage(m.bytes).content;
+      const ct = A.contentOf(m);
       if (ct.t !== 'attachment' || seen.has(hex(ct.hash))) continue;
       seen.add(hex(ct.hash));
       const blob = withBlobs ? await db.get<Blob>('blobs', hex(ct.hash)) : undefined;
@@ -195,6 +198,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
     offer: opts.offer,
     answer: opts.answer,
     results: opts.results,
+    keys: exportKeys(),
   };
   return {
     meta,
@@ -232,6 +236,8 @@ export async function apply(p: Payload): Promise<Results> {
       /* an invalid log is skipped */
     }
   }
+  // Keys first, so the messages below open.
+  await importKeys(m.keys);
   for (const c of m.contacts) {
     if (typeof c?.pool !== 'string' || !/^[0-9a-f]{64}$/.test(c.pool) || typeof c.name !== 'string') continue;
     const cur = app.contacts.get(c.pool);
@@ -259,7 +265,7 @@ export async function apply(p: Payload): Promise<Results> {
     if (conv) await A.ingestMessage(conv, p.msgs[i], { fetched: { status, read: read === 1 } });
   }
   for (const b of p.blobs) {
-    if (hex(blake3(b.data)) === hex(b.hash)) await db.put('blobs', hex(b.hash), new Blob([b.data as Uint8Array<ArrayBuffer>], { type: b.mime }));
+    if (await A.blobMatches(b.hash, b.data)) await db.put('blobs', hex(b.hash), new Blob([b.data as Uint8Array<ArrayBuffer>], { type: b.mime }));
   }
   if (m.profile && typeof m.profile.name === 'string' && m.profile.ts > app.profile.ts) await A.setDisplayName(m.profile.name);
   if (m.devices && typeof m.devices === 'object') await A.addDeviceNames(m.devices);

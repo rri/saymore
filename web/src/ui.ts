@@ -10,7 +10,7 @@ import { startSync, stopSync, syncActive, syncAttached, syncElement, syncJoining
 import { deviceLockAvailable, newRecoveryCode } from './keys.ts';
 import { renderQrCodeSvg } from './qr.ts';
 import { renderSigilSvg } from './sigil.ts';
-import { type Invite, decodeMessage, hex, unhex } from './wire.ts';
+import { type Invite, hex, unhex } from './wire.ts';
 
 type Screen =
   | { t: 'home' }
@@ -488,15 +488,14 @@ function conversation(c: A.Conv): string {
   let lastDay = '';
   const rows = msgs
     .map((m) => {
-      const d = decodeMessage(m.bytes);
       const mine = m.pool === A.myPool();
       const dd = day(m.ts);
       const sep = dd !== lastDay ? `<div class="day">${dd}</div>` : '';
       lastDay = dd;
       let body = '';
-      const ct = d.content;
+      const ct = A.contentOf(m);
       if (ct.t === 'text') body = `<p>${esc(ct.text).replace(/\n/g, '<br>')}</p>`;
-      else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size);
+      else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size, ct.key);
       else if (ct.t === 'leave') return `${sep}<div class="event">${esc(A.memberName(m.pool))} left the channel.</div>`;
       else if (ct.t === 'private-invite') {
         let inv: Invite | null = null;
@@ -534,7 +533,7 @@ function conversation(c: A.Conv): string {
   });
 }
 
-function attachment(conv: string, hash: Uint8Array, mime: string, name: string, size: number): string {
+function attachment(conv: string, hash: Uint8Array, mime: string, name: string, size: number, fileKey?: Uint8Array): string {
   const key = hex(hash);
   const url = app.blobUrls.get(key);
   const tr = app.transfers.get(key);
@@ -543,7 +542,7 @@ function attachment(conv: string, hash: Uint8Array, mime: string, name: string, 
   if (url && mime.startsWith('video/')) return `<video class="att" src="${url}" controls></video>`;
   if (url && mime.startsWith('audio/')) return `<audio src="${url}" controls></audio>`;
   if (url) return `<a class="file" href="${url}" download="${esc(name)}">${esc(name)}</a>`;
-  return `<button class="file" data-action="download" data-conv="${conv}" data-hash="${key}" data-mime="${esc(mime)}">${esc(name)} <span class="sub">(${(size / 1e6).toFixed(1)} MB)</span></button>${progress}`;
+  return `<button class="file" data-action="download" data-conv="${conv}" data-hash="${key}" data-mime="${esc(mime)}" ${fileKey ? `data-fkey="${hex(fileKey)}"` : ''}>${esc(name)} <span class="sub">(${(size / 1e6).toFixed(1)} MB)</span></button>${progress}`;
 }
 
 function info(id: string): string {
@@ -814,6 +813,8 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       if (!p) return A.notify('That doesn’t look like an saymore link.', 'error');
       app.pendingLink = p;
       close(s);
+      // The camera screen it was opened from is done too.
+      if (top().t === 'camera') pop();
       return processPendingLink();
     }
     case 'accept-invite':
@@ -837,7 +838,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       return guarded(async () => {
         const msg = [...app.msgs.values()].flat().find((m) => m.id === d.msg);
         if (!msg) return;
-        const ct = decodeMessage(msg.bytes).content;
+        const ct = A.contentOf(msg);
         if (ct.t !== 'private-invite') return;
         await A.acceptContactInvite(A.inspectInvite(ct.invite), A.memberName(msg.pool));
         A.notify('Private chat ready.');
@@ -892,7 +893,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       document.getElementById('file')?.click();
       return;
     case 'download':
-      return guarded(async () => void (await A.blobUrl(d.conv!, unhex(d.hash!), d.mime!)));
+      return guarded(async () => void (await A.blobUrl(d.conv!, unhex(d.hash!), d.mime!, d.fkey ? unhex(d.fkey) : undefined)));
     case 'rename':
       return guarded(async () => {
         if (s.t !== 'info') return;

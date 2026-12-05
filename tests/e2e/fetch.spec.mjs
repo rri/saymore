@@ -144,4 +144,9 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   alice.once('dialog', (d) => d.accept());
   await alice.locator('[data-action=suspend]').click();
   await expect(alice2.locator('.banner.danger')).toContainText('suspended', { timeout: 60_000 });
+  // The suspension gave Alice's identity a new box key (D41): what she sends next is sealed
+  // under a key the suspended device never got, and Bob still reads it.
+  await openConv(alice, 'Bob');
+  await sendText(alice, 'after the suspension');
+  await expect(bob.locator('.msg', { hasText: 'after the suspension' })).toBeVisible({ timeout: 60_000 });
 });

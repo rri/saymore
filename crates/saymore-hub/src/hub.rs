@@ -118,7 +118,9 @@ fn addr_of(ip: &IpAddr) -> Addr {
 pub fn bind_udp(ip: IpAddr, port: u16) -> Result<UdpSocket, String> {
     let s = UdpSocket::bind(SocketAddr::new(ip, port)).map_err(|e| {
         if e.kind() == ErrorKind::AddrInUse {
-            format!("UDP port {port} on {ip} is in use by another program; a hub needs it to itself.")
+            format!(
+                "UDP port {port} on {ip} is in use by another program; a hub needs it to itself."
+            )
         } else if e.kind() == ErrorKind::PermissionDenied {
             format!("not allowed to use UDP port {port} on {ip}")
         } else {
@@ -1512,17 +1514,9 @@ impl Hub {
         if !st.accepts_author(&m.author, m.ts) {
             return Err((frame::E_DENIED, "the author's key isn't in its pool"));
         }
-        let max = self
-            .store
-            .setting("max_attachment_mb")
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(100)
-            * 1024
-            * 1024;
-        if let Content::Attachment { size, .. } = &m.content
-            && *size > max
-        {
-            return Err((frame::E_FULL, "attachment too large for this hub"));
+        // Content is encrypted on devices (D41): a hub takes nothing it could read.
+        if !m.content.hub_visible() {
+            return Err((frame::E_INVALID, "content must be encrypted"));
         }
         let cursor = self
             .store
@@ -1531,14 +1525,6 @@ impl Hub {
         let Some(cursor) = cursor else {
             return Ok(None);
         };
-        if matches!(m.content, Content::Sync(_))
-            && m.conv != saymore_core::msg::dm_id(&m.pool, &m.pool)
-        {
-            return Err((
-                frame::E_DENIED,
-                "sync data belongs in the pool's own conversation",
-            ));
-        }
         if m.content == Content::Leave {
             let _ = self.store.mark_left(&m.conv, &m.pool, m.ts);
         }

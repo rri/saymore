@@ -236,7 +236,9 @@ export type OpKind =
   | { t: 'recovery'; key: Bytes }
   | { t: 'hub'; rec: HubRecord }
   | { t: 'admit'; key: Bytes; expiry: number }
-  | { t: 'join'; key: Bytes; admit: Bytes; at: number; byAdmit: Bytes; byKey: Bytes };
+  | { t: 'join'; key: Bytes; admit: Bytes; at: number; byAdmit: Bytes; byKey: Bytes }
+  | { t: 'device-box'; key: Bytes }
+  | { t: 'pool-box'; key: Bytes; eph: Bytes; wraps: [Bytes, Bytes][] };
 
 export interface OpBody {
   pool: Bytes;
@@ -286,6 +288,13 @@ export function encodeOpBody(b: OpBody): Bytes {
     case 'join':
       w.u8(9).fixed(k.key).fixed(k.admit).u64(k.at).fixed(k.byAdmit).fixed(k.byKey);
       break;
+    case 'device-box':
+      w.u8(10).fixed(k.key);
+      break;
+    case 'pool-box':
+      w.u8(11).fixed(k.key).fixed(k.eph).count(k.wraps.length);
+      for (const [d, ct] of k.wraps) w.fixed(d).fixed(ct);
+      break;
   }
   return w.finish();
 }
@@ -332,6 +341,17 @@ export function decodeOpBody(buf: Bytes): OpBody {
     case 9:
       kind = { t: 'join', key: r.fixed(32), admit: r.fixed(32), at: r.u64(), byAdmit: r.fixed(64), byKey: r.fixed(64) };
       break;
+    case 10:
+      kind = { t: 'device-box', key: r.fixed(32) };
+      break;
+    case 11: {
+      const key = r.fixed(32);
+      const eph = r.fixed(32);
+      const wraps: [Bytes, Bytes][] = [];
+      for (let n = r.count(); n > 0; n--) wraps.push([r.fixed(32), r.fixed(48)]);
+      kind = { t: 'pool-box', key, eph, wraps };
+      break;
+    }
     default:
       throw new WireError('op kind');
   }
@@ -490,12 +510,17 @@ export function decodeReply(buf: Bytes): Reply {
 
 export type Content =
   | { t: 'text'; text: string }
-  | { t: 'attachment'; hash: Bytes; size: number; mime: string; name: string }
+  /// `key`: the file's own AES-GCM key (inside sealed content); older messages have none.
+  | { t: 'attachment'; hash: Bytes; size: number; mime: string; name: string; key?: Bytes }
   | { t: 'delivered'; ids: Bytes[] }
   | { t: 'read'; ids: Bytes[] }
   | { t: 'leave' }
   | { t: 'private-invite'; invite: Bytes }
-  | { t: 'sync'; data: Bytes };
+  | { t: 'sync'; data: Bytes }
+  /// Everything else, encrypted (D41); `ct` holds an encoded Content.
+  | { t: 'sealed'; kid: Bytes; nonce: Bytes; ct: Bytes }
+  /// A new channel key, wrapped for each member pool: [pool, box key, ciphertext].
+  | { t: 'keys'; kid: Bytes; eph: Bytes; wraps: [Bytes, Bytes, Bytes][] };
 
 export interface Message {
   conv: Bytes;
@@ -506,15 +531,35 @@ export interface Message {
   sig: Bytes;
 }
 
+/// The envelope a hub sees: conversation, pool, author and time (also the sealed content's
+/// associated data).
+export const envelope = (m: { conv: Bytes; pool: Bytes; author: Bytes; ts: number }): Bytes => new Writer().fixed(m.conv).fixed(m.pool).fixed(m.author).u64(m.ts).finish();
+
 export function messageBody(m: Omit<Message, 'sig'>): Bytes {
   const w = new Writer().fixed(m.conv).fixed(m.pool).fixed(m.author).u64(m.ts);
-  const c = m.content;
+  writeContent(w, m.content);
+  return w.finish();
+}
+export const encodeContent = (c: Content): Bytes => {
+  const w = new Writer();
+  writeContent(w, c);
+  return w.finish();
+};
+export function decodeContent(buf: Bytes): Content {
+  const r = new Reader(buf);
+  const c = readContent(r);
+  r.end();
+  return c;
+}
+
+function writeContent(w: Writer, c: Content): void {
   switch (c.t) {
     case 'text':
       w.u8(1).str(c.text);
       break;
     case 'attachment':
-      w.u8(2).fixed(c.hash).u64(c.size).str(c.mime).str(c.name);
+      if (c.key) w.u8(10).fixed(c.hash).u64(c.size).str(c.mime).str(c.name).fixed(c.key);
+      else w.u8(2).fixed(c.hash).u64(c.size).str(c.mime).str(c.name);
       break;
     case 'delivered':
     case 'read':
@@ -530,8 +575,14 @@ export function messageBody(m: Omit<Message, 'sig'>): Bytes {
     case 'sync':
       w.u8(7).bytes(c.data);
       break;
+    case 'sealed':
+      w.u8(8).fixed(c.kid).fixed(c.nonce).bytes(c.ct);
+      break;
+    case 'keys':
+      w.u8(9).fixed(c.kid).fixed(c.eph).count(c.wraps.length);
+      for (const [p, k, ct] of c.wraps) w.fixed(p).fixed(k).fixed(ct);
+      break;
   }
-  return w.finish();
 }
 export const encodeMessage = (m: Message): Bytes => concat(messageBody(m), m.sig);
 export function decodeMessage(buf: Bytes): Message {
@@ -542,6 +593,12 @@ export function decodeMessage(buf: Bytes): Message {
   const pool = r.fixed(32);
   const author = r.fixed(32);
   const ts = r.u64();
+  const content = readContent(r);
+  r.end();
+  return { conv, pool, author, ts, content, sig: buf.slice(buf.length - 64) };
+}
+
+function readContent(r: Reader): Content {
   let content: Content;
   const kind = r.u8();
   switch (kind) {
@@ -568,11 +625,24 @@ export function decodeMessage(buf: Bytes): Message {
     case 7:
       content = { t: 'sync', data: r.bytes() };
       break;
+    case 8:
+      content = { t: 'sealed', kid: r.fixed(16), nonce: r.fixed(12), ct: r.bytes() };
+      break;
+    case 9: {
+      const kid = r.fixed(16);
+      const eph = r.fixed(32);
+      const wraps: [Bytes, Bytes, Bytes][] = [];
+      for (let n = r.count(); n > 0; n--) wraps.push([r.fixed(32), r.fixed(32), r.fixed(48)]);
+      content = { t: 'keys', kid, eph, wraps };
+      break;
+    }
+    case 10:
+      content = { t: 'attachment', hash: r.fixed(32), size: r.u64(), mime: r.str(), name: r.str(), key: r.fixed(32) };
+      break;
     default:
       throw new WireError('content kind');
   }
-  r.end();
-  return { conv, pool, author, ts, content, sig: buf.slice(buf.length - 64) };
+  return content;
 }
 
 export interface Roster {

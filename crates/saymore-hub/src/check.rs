@@ -68,9 +68,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 ));
             }
             Err(e) => {
-                return Err(format!(
-                    "can't use UDP port {port} on {a}: {e}"
-                ));
+                return Err(format!("can't use UDP port {port} on {a}: {e}"));
             }
         }
     }

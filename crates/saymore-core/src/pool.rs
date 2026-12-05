@@ -90,6 +90,19 @@ pub enum OpKind {
         by_admit: Sig,
         by_key: Sig,
     },
+    /// The signing device's own X25519 key, for receiving the pool's box key (D41).
+    DeviceBox {
+        key: Key,
+    },
+    /// The pool's X25519 box key (D41), which conversations are encrypted to. Its private half
+    /// is wrapped for devices: each `wraps` entry is (device key, 48 bytes of AES-GCM
+    /// ciphertext) under a key agreed between `eph` and that device's box key. Repeating the
+    /// current key with new wraps hands it to devices that published their box key later.
+    PoolBox {
+        key: Key,
+        eph: Key,
+        wraps: Vec<(Key, [u8; 48])>,
+    },
 }
 
 /// What the admit key and the joining key sign for a `Join`.
@@ -154,6 +167,14 @@ impl OpBody {
                 .u64(*t)
                 .fixed(by_admit)
                 .fixed(by_key),
+            OpKind::DeviceBox { key } => w.u8(10).fixed(key),
+            OpKind::PoolBox { key, eph, wraps } => {
+                w.u8(11).fixed(key).fixed(eph).count(wraps.len());
+                for (d, ct) in wraps {
+                    w.fixed(d).fixed(ct);
+                }
+                &mut w
+            }
         };
         w.finish()
     }
@@ -195,6 +216,17 @@ impl OpBody {
                 by_admit: r.fixed()?,
                 by_key: r.fixed()?,
             },
+            10 => OpKind::DeviceBox { key: r.fixed()? },
+            11 => {
+                let key = r.fixed()?;
+                let eph = r.fixed()?;
+                let n = r.count()?;
+                let mut wraps = Vec::with_capacity(n.min(64));
+                for _ in 0..n {
+                    wraps.push((r.fixed()?, r.fixed()?));
+                }
+                OpKind::PoolBox { key, eph, wraps }
+            }
             _ => return Err(Error::BadValue),
         };
         Ok(OpBody {
@@ -315,6 +347,8 @@ pub struct PoolState {
     pub hubs: Vec<(Key, HubRecord)>,
     /// Admits not yet used (D33).
     pub admits: Vec<Admit>,
+    /// The pool's box keys in order (D41); the last is current.
+    pub boxes: Vec<Key>,
 }
 
 pub fn pool_id(genesis_key: &Key) -> Hash {
@@ -579,6 +613,23 @@ impl PoolState {
                 s.hubs.retain(|(h, _)| h != by);
                 s.hubs.push((*by, rec.clone()));
             }
+            OpKind::DeviceBox { .. } | OpKind::PoolBox { .. } => {
+                // One active device signs; its own box key, or the pool's.
+                let [(by, _)] = op.sigs.as_slice() else {
+                    return Err(Error::BadSigners);
+                };
+                if !s.is_active(by, Role::Device) {
+                    return Err(Error::BadSigners);
+                }
+                if let OpKind::PoolBox { key, wraps, .. } = &b.kind {
+                    if wraps.len() > 64 {
+                        return Err(Error::BadValue);
+                    }
+                    if s.boxes.last() != Some(key) {
+                        s.boxes.push(*key);
+                    }
+                }
+            }
             OpKind::Admit { key, expiry } => {
                 if known(key) || *expiry <= b.ts {
                     return Err(Error::BadValue);
@@ -691,6 +742,7 @@ pub fn replay(ops: &[Op], now: u64) -> Result<PoolState, Error> {
         removed: Vec::new(),
         hubs: Vec::new(),
         admits: Vec::new(),
+        boxes: Vec::new(),
     };
     for op in &ops[1..] {
         s = s.apply(op)?;

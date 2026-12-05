@@ -108,6 +108,32 @@ pub enum Content {
     /// Data synced between the devices of one pool (contact and channel names, which stay on
     /// the receiving side). Only valid in the pool's own conversation, `dm_id(pool, pool)`.
     Sync(Vec<u8>),
+    /// Any other content, encrypted on the author's device (D41): AES-256-GCM under the
+    /// conversation key `kid` names, with the message's conv, pool, author and ts as associated
+    /// data. Hubs see only this.
+    Sealed {
+        kid: [u8; 16],
+        nonce: [u8; 12],
+        ct: Vec<u8>,
+    },
+    /// A new channel key `kid`, wrapped for each member pool: (pool, the box key it is wrapped
+    /// to, 48 bytes of AES-GCM ciphertext) under a key agreed between `eph` and that box key.
+    Keys {
+        kid: [u8; 16],
+        eph: Key,
+        wraps: Vec<(Hash, Key, [u8; 48])>,
+    },
+}
+
+impl Content {
+    /// What a hub accepts from now on (D41): only encrypted content, channel keys, and the
+    /// leave record it acts on.
+    pub fn hub_visible(&self) -> bool {
+        matches!(
+            self,
+            Content::Sealed { .. } | Content::Keys { .. } | Content::Leave
+        )
+    }
 }
 
 impl Content {
@@ -144,6 +170,15 @@ impl Content {
             Content::Sync(b) => {
                 w.u8(7).bytes(b);
             }
+            Content::Sealed { kid, nonce, ct } => {
+                w.u8(8).fixed(kid).fixed(nonce).bytes(ct);
+            }
+            Content::Keys { kid, eph, wraps } => {
+                w.u8(9).fixed(kid).fixed(eph).count(wraps.len());
+                for (p, k, ct) in wraps {
+                    w.fixed(p).fixed(k).fixed(ct);
+                }
+            }
         }
     }
     fn read(r: &mut Reader) -> Result<Content, Error> {
@@ -170,6 +205,24 @@ impl Content {
             5 => Content::Leave,
             6 => Content::PrivateInvite(r.bytes_vec()?),
             7 => Content::Sync(r.bytes_vec()?),
+            8 => Content::Sealed {
+                kid: r.fixed()?,
+                nonce: r.fixed()?,
+                ct: r.bytes_vec()?,
+            },
+            9 => {
+                let kid = r.fixed()?;
+                let eph = r.fixed()?;
+                let n = r.count()?;
+                if n > MAX_MEMBERS {
+                    return Err(Error::BadValue);
+                }
+                let mut wraps = Vec::with_capacity(n);
+                for _ in 0..n {
+                    wraps.push((r.fixed()?, r.fixed()?, r.fixed()?));
+                }
+                Content::Keys { kid, eph, wraps }
+            }
             _ => return Err(Error::BadValue),
         })
     }
