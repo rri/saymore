@@ -5,6 +5,7 @@
 
 import * as A from './app.ts';
 import { app } from './app.ts';
+import { cameraAttached, cameraElement, startCamera, stopCamera, takePhoto } from './camera.ts';
 import { startSync, stopSync, syncActive, syncAttached, syncElement, syncJoining, syncTitle } from './fetchui.ts';
 import { deviceLockAvailable, newRecoveryCode } from './keys.ts';
 import { renderQrCodeSvg } from './qr.ts';
@@ -29,7 +30,9 @@ type Screen =
   | { t: 'hubs'; why?: string }
   | { t: 'recovery'; code: string; replacing: boolean; next?: 'link' }
   | { t: 'resolve' }
-  | { t: 'sync'; mode: 'sync' | 'link' };
+  | { t: 'sync'; mode: 'sync' | 'link'; camera?: boolean }
+  | { t: 'camera' }
+  | { t: 'photo'; blob: Blob; url: string };
 
 const ui = {
   stack: [{ t: 'home' }] as Screen[],
@@ -42,15 +45,25 @@ const ui = {
 };
 
 const top = (): Screen => ui.stack[ui.stack.length - 1];
+/// A screen that runs something (the camera, a sync) starts it when it comes on top…
+function enter(s: Screen): void {
+  if (s.t === 'sync') startSync(s.mode, () => pop(), s.camera);
+  if (s.t === 'camera') void startCamera(cameraHandlers(s));
+}
+/// …and stops it when it goes.
+function leave(s: Screen): void {
+  if (s.t === 'sync') stopSync();
+  if (s.t === 'camera') stopCamera();
+  if (s.t === 'photo') URL.revokeObjectURL(s.url);
+}
 function push(s: Screen): void {
   ui.stack.push(s);
-  if (s.t === 'sync') startSync(s.mode, () => pop());
+  enter(s);
   render();
 }
 /// Back: to the screen above (the conversation list is never popped).
 function pop(): void {
-  if (top().t === 'sync') stopSync();
-  if (ui.stack.length > 1) ui.stack.pop();
+  if (ui.stack.length > 1) leave(ui.stack.pop()!);
   render();
 }
 /// Replaces a screen with the next step of its task (a created invite, say). An action that
@@ -58,15 +71,35 @@ function pop(): void {
 function swap(from: Screen, to: Screen): void {
   const i = ui.stack.indexOf(from);
   if (i < 0) return;
+  leave(from);
   ui.stack[i] = to;
-  if (to.t === 'sync' && i === ui.stack.length - 1) startSync(to.mode, () => pop());
+  if (i === ui.stack.length - 1) enter(to);
   render();
 }
 /// Closes a screen when its task is done (if it's still open).
 function close(s: Screen): void {
   const i = ui.stack.indexOf(s);
-  if (i > 0) ui.stack.splice(i, 1);
+  if (i > 0) {
+    leave(s);
+    ui.stack.splice(i, 1);
+  }
   render();
+}
+
+/// What the camera does with what it sees (the camera button beside Settings).
+function cameraHandlers(s: Screen): Parameters<typeof startCamera>[0] {
+  return {
+    link(link) {
+      close(s);
+      app.pendingLink = link;
+      void processPendingLink();
+    },
+    // Another of this identity's devices is showing its sync code: continue on the sync screen,
+    // with the camera already reading it.
+    syncCode() {
+      swap(s, { t: 'sync', mode: 'sync', camera: true });
+    },
+  };
 }
 
 const root = (): HTMLElement => document.getElementById('app')!;
@@ -110,6 +143,9 @@ const WORDMARK = (id: string, px: number): string =>
   `<svg class="brand-word" width="${px}" height="${Math.round((px * 24) / 58)}" viewBox="0 0 58 24" role="img" aria-label="saymore"><defs><linearGradient id="${id}w" x1="0" y1="0" x2="58" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#7c3aed"/><stop offset="0.55" stop-color="#2563eb"/><stop offset="1" stop-color="#0891b2"/></linearGradient></defs><g fill="none" stroke="url(#${id}w)" stroke-width="2.2" stroke-linecap="butt" stroke-linejoin="bevel"><path d="M4.3 8 L10.7 20 M10.7 8 L4.3 20"/><path d="M1.5 8 H6.5 M8.5 8 H13.5 M1.5 20 H6.5 M8.5 20 H13.5"/><path d="M18.2 8 L21.5 19.6 L24.8 8"/><path d="M15.5 8 H20.5 M22.5 8 H27.5"/><path d="M33 7 V20 M33 13.2 C34.4 9.8 36.8 8.5 40.5 8.7"/><path d="M29.5 8 H34.1 M29.5 20 H37.5"/><path d="M49 4 V17.3 C49 19.3 50.1 20 52 20 H55.5 M44.5 8 H54.5"/></g><circle cx="56.5" cy="4" r="1.3" fill="#e11d48"/></svg>`;
 
 const RELEASES = 'releases/latest';
+
+const CAMERA_ICON =
+  '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2.2h6.6L16.9 7h2.6A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg>';
 
 /// Shown on the Hubs page without a hub, and wherever a hub is missing (the same words).
 const HUB_NEEDED =
@@ -214,6 +250,11 @@ export function render(): void {
   if (slot) {
     slot.replaceWith(syncElement());
     syncAttached();
+  }
+  const cam = document.getElementById('camera-slot');
+  if (cam) {
+    cam.replaceWith(cameraElement());
+    cameraAttached();
   }
   attachMedia();
   const unread = [...app.convs.values()].reduce((n, c) => n + c.unread, 0);
@@ -395,6 +436,19 @@ function screen(): string {
       return resolve();
     case 'sync':
       return frame({ title: syncTitle(), body: '<div id="sync-slot"></div>' });
+    case 'camera':
+      return frame({ title: 'Camera', body: '<div id="camera-slot"></div>', footer: `${btn('Take a photo', 'shutter', '', 'primary')}${btn('Paste a link', 'go', 'data-go="paste"')}` });
+    case 'photo': {
+      const convs = [...app.convs.values()].filter((c) => c.id !== A.selfConvId() && !c.left.includes(A.myPool())).sort((a, b) => b.last - a.last);
+      const rows = convs
+        .map((c) => `<button class="row" data-action="send-photo" data-conv="${c.id}">${c.kind === 1 ? sigil(c.peer!, 40) : '<span class="chan">#</span>'}<span class="row-text"><span>${esc(A.convTitle(c))}</span></span></button>`)
+        .join('');
+      return frame({
+        title: 'Send the photo to…',
+        body: `<img class="photo" src="${s.url}" alt="The photo you took">${rows ? `<nav class="list">${rows}</nav>` : '<p class="hint">You have no conversations yet. Invite someone first.</p>'}`,
+        footer: btn('Retake', 'retake'),
+      });
+    }
   }
 }
 
@@ -414,9 +468,9 @@ function home(): string {
   return frame({
     title: 'saymore',
     head: `<span class="home-brand">${ICON('hi', 32)}${WORDMARK('hw', 64)}</span>`,
-    tools: `<button class="icon me" data-action="go" data-go="settings" aria-label="Settings" title="Settings">${sigil(A.myPool(), 32)}</button>`,
+    tools: `<button class="icon cam" data-action="go" data-go="camera" aria-label="Camera" title="Camera">${CAMERA_ICON}</button><button class="icon me" data-action="go" data-go="settings" aria-label="Settings" title="Settings">${sigil(A.myPool(), 32)}</button>`,
     body: items ? `<nav class="list">${items}</nav>` : '<div class="empty"><h2>Start by inviting someone</h2></div>',
-    footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}<div class="pair-row">${btn('New channel', 'go', `data-go="channel" ${app.contacts.size < 2 ? 'disabled title="A channel needs at least two contacts"' : ''}`)}${btn('Paste a link', 'go', 'data-go="paste"')}</div>`,
+    footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}<div class="pair-row">${btn('New channel', 'go', `data-go="channel" ${app.contacts.size < 2 ? 'disabled title="A channel needs at least two contacts"' : ''}`)}</div>`,
   });
 }
 
@@ -613,7 +667,7 @@ function hubs(why?: string): string {
       <p>On the Linux computer, unpack the download, then run:</p>
       <pre class="cmds">sudo ./install.sh
 sudo -u saymore-hub saymore-hub pair</pre>
-      <p>Open the link it prints here, with <b>Paste a link</b>.</p>`,
+      <p>Scan the code it prints with saymore’s camera button, or open the link it prints.</p>`,
     footer: `<a class="button primary" href="${RELEASES}/saymore-hub-x86_64-linux.tar.gz" download>Download for x86-64</a><a class="button" href="${RELEASES}/saymore-hub-aarch64-linux.tar.gz" download>Download for ARM64</a>`,
   });
 }
@@ -703,6 +757,7 @@ const GO: Record<string, () => Screen> = {
   hubs: () => ({ t: 'hubs' }),
   invite: () => ({ t: 'invite' }),
   paste: () => ({ t: 'paste' }),
+  camera: () => ({ t: 'camera' }),
   channel: () => ({ t: 'channel' }),
   resolve: () => ({ t: 'resolve' }),
 };
@@ -813,6 +868,26 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       (document.getElementById('compose') as HTMLTextAreaElement).value = '';
       return guarded(async () => void (await A.send(s.id, { t: 'text', text })));
     }
+    case 'shutter':
+      return guarded(async () => {
+        if (s.t !== 'camera') return;
+        const blob = await takePhoto();
+        if (!blob) throw new Error('The camera isn’t ready yet.');
+        swap(s, { t: 'photo', blob, url: URL.createObjectURL(blob) });
+      });
+    case 'retake':
+      if (s.t === 'photo') swap(s, { t: 'camera' });
+      return;
+    case 'send-photo':
+      return guarded(async () => {
+        if (s.t !== 'photo') return;
+        const conv = app.convs.get(d.conv!);
+        if (!conv) return;
+        if (!A.convTickets(conv).length) return swap(s, { t: 'hubs' });
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+        await A.sendFile(conv.id, new File([s.blob], `photo-${stamp}.jpg`, { type: 'image/jpeg' }));
+        swap(s, { t: 'conv', id: conv.id });
+      });
     case 'attach':
       document.getElementById('file')?.click();
       return;

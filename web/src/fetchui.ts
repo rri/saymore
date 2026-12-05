@@ -68,9 +68,10 @@ export const syncJoining = (): boolean => fx.active && fx.mode === 'join';
 export const syncTitle = (): string => (fx.mode === 'link' ? 'Link a new device' : fx.mode === 'join' ? 'Link this device' : 'Sync with another device');
 
 /// Starts a sync. `link`: this device lets a new device join; `join`: this new device joins.
-export function startSync(mode: SyncMode, onDone: () => void): void {
+/// `camera`: start on the camera side (the other device's code was already seen).
+export function startSync(mode: SyncMode, onDone: () => void, camera = false): void {
   stopSync();
-  Object.assign(fx, { mode, active: true, flipped: mode === 'join', direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
+  Object.assign(fx, { mode, active: true, flipped: mode === 'join' || camera, direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
   syncElement();
   if (fx.flipped) void startCamera();
   else void prepareCode();
@@ -299,7 +300,7 @@ function results(r: Results): string {
 
 function steps(): string {
   const now = step();
-  const items = ['Hold one device’s code up to the other device’s camera', 'Flip both cards and scan the other way', 'Done'];
+  const items = ['Scan one device’s code with saymore’s camera on the other', 'Flip both cards and scan the other way', 'Done'];
   return `<ol class="steps">${items.map((t, i) => `<li class="${i + 1 < now ? 'past' : i + 1 === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
 }
 
@@ -314,7 +315,9 @@ function draw(): void {
   if (fx.error === 'needs-recovery') {
     body = '<p>Recovery code: <b>not set</b></p><p class="hint">Your identity needs a recovery code before a second device joins.</p>';
   } else {
-    const say = fx.busy ? 'Taking in what was fetched…' : fx.flipped ? 'Point this camera at the code on your other device.' : 'Show this code to your other device’s camera.';
+    const say = fx.busy ? 'Taking in what was fetched…' : fx.flipped ? 'Point this camera at the code on your other device.' : fx.mode === 'link'
+        ? 'On the new device, open saymore.fyi, choose “I already use saymore on another device”, and point its camera at this code.'
+        : 'On your other device, open saymore, tap the camera button and point it at this code.';
     const card = finished
       ? ''
       : `<div class="card ${fx.flipped ? 'flipped' : ''}"><div class="card-in">

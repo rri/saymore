@@ -24,6 +24,8 @@ export async function createIdentity(page, url, name = '') {
 
 export async function paste(page, link) {
   await home(page);
+  // Paste a link lives on the camera screen.
+  await page.click('[data-go=camera]');
   await page.click('[data-go=paste]');
   await page.fill('#pasted', link);
   await page.click('[data-action=use-pasted]');
