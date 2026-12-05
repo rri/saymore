@@ -47,19 +47,20 @@ echo "Checking that this computer can host a hub…"
 # Open the port in this machine's firewall, noting what was opened so the uninstaller can close
 # exactly that.
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
-	zones=$( (firewall-cmd --get-default-zone; firewall-cmd --get-active-zones | grep -v '^[[:space:]]') | sort -u)
+	# Zone names only: newer firewalld writes "FedoraWorkstation (default)" on that line.
+	zones=$( (firewall-cmd --get-default-zone; firewall-cmd --get-active-zones | awk '!/^[[:space:]]/ {print $1}') | sort -u)
 	for z in $zones; do
 		if ! firewall-cmd --permanent --zone="$z" --query-port="$PORT/udp" >/dev/null 2>&1; then
-			firewall-cmd --permanent --zone="$z" --add-port="$PORT/udp" >/dev/null
+			firewall-cmd --permanent --zone="$z" --add-port="$PORT/udp" >/dev/null || { echo "firewalld refused to open UDP $PORT in zone $z." >&2; fail; }
 			opened="$opened${opened:+
 }firewalld $z $PORT"
 		fi
 	done
-	firewall-cmd --reload >/dev/null
+	firewall-cmd --reload >/dev/null || fail
 	echo "ok  UDP port $PORT open in firewalld (zones: $(echo $zones))"
 elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
 	if ! ufw status | grep -q "^$PORT/udp"; then
-		ufw allow "$PORT/udp" comment saymore-hub >/dev/null
+		ufw allow "$PORT/udp" comment saymore-hub >/dev/null || { echo "ufw refused to open UDP $PORT." >&2; fail; }
 		opened="ufw - $PORT"
 	fi
 	echo "ok  UDP port $PORT open in ufw"

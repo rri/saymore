@@ -540,7 +540,8 @@ function devices(): string {
       const mine = A.eq(k.key, A.myPub());
       const susp = A.isSuspended(st, k.key);
       const name = app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`;
-      return `<li class="row"><span class="row-text"><span><code class="date">${isoDay(k.added)}</code> ${esc(name)}${mine ? ' <span class="this">(this device)</span>' : ''}</span>${susp ? '<span class="sub">suspended</span>' : ''}</span>${!mine && !susp ? btn('Suspend', 'suspend', `data-key="${h}"`, 'danger') : ''}</li>`;
+      const end = mine ? '<span class="this">this device</span>' : susp ? '<span class="this">suspended</span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger');
+      return `<li class="row"><span class="row-text"><span><code class="date">${isoDay(k.added)}</code> ${esc(name)}</span></span>${end}</li>`;
     })
     .join('');
   const others = devs.some((k) => !A.eq(k.key, A.myPub()) && !A.isSuspended(st, k.key));
