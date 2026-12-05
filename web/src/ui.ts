@@ -1,57 +1,107 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The interface: plain DOM rendering of `app`, with event delegation on data-action.
+// The interface: one phone-sized screen at a time (§10.1). Screens form a stack: Back returns to
+// the screen above, never further. Each screen has a bar (Back, title, actions), a body, and a
+// footer with large buttons. Plain DOM rendering of `app`, with event delegation on data-action.
 
 import * as A from './app.ts';
 import { app } from './app.ts';
-import { fetchOpen, openFetch } from './fetchui.ts';
-import { newRecoveryCode } from './keys.ts';
+import { startSync, stopSync, syncActive, syncAttached, syncElement, syncJoining, syncTitle } from './fetchui.ts';
+import { deviceLockAvailable, newRecoveryCode } from './keys.ts';
 import { renderQrCodeSvg } from './qr.ts';
 import { renderSigilSvg } from './sigil.ts';
 import { type Invite, decodeMessage, hex, unhex } from './wire.ts';
 
-type Modal =
-  | { t: 'invite'; link?: string; note?: string }
+type Screen =
+  | { t: 'home' }
+  | { t: 'conv'; id: string }
+  | { t: 'info'; conv: string }
+  | { t: 'invite'; link?: string }
   | { t: 'paste' }
   | { t: 'accept'; inv: Invite }
   | { t: 'reply'; link: string; name: string }
   | { t: 'pair'; inv: Invite }
   | { t: 'channel' }
-  | { t: 'info'; conv: string }
+  | { t: 'settings' }
+  | { t: 'profile' }
+  | { t: 'security' }
   | { t: 'devices' }
-  | { t: 'recovery'; code: string; next?: 'link'; replacing: boolean }
-  | { t: 'pin' }
-  | { t: 'resolve' }
+  | { t: 'prefs' }
   | { t: 'hubs'; why?: string }
-  | { t: 'settings' };
+  | { t: 'recovery'; code: string; replacing: boolean; next?: 'link' }
+  | { t: 'resolve' }
+  | { t: 'sync'; mode: 'sync' | 'link' };
 
 const ui = {
-  conv: null as string | null,
-  modal: null as Modal | null,
+  stack: [{ t: 'home' }] as Screen[],
   busy: false,
-  onboarding: 'welcome' as 'welcome' | 'create' | 'join',
+  onboarding: 'welcome' as 'welcome' | 'create',
   autoUnlocking: false,
+  lockAvailable: false,
   updateReady: null as null | (() => void),
   updateInfo: '',
-  showList: true,
 };
+
+const top = (): Screen => ui.stack[ui.stack.length - 1];
+function push(s: Screen): void {
+  ui.stack.push(s);
+  if (s.t === 'sync') startSync(s.mode, () => pop());
+  render();
+}
+/// Back: to the screen above (the conversation list is never popped).
+function pop(): void {
+  if (top().t === 'sync') stopSync();
+  if (ui.stack.length > 1) ui.stack.pop();
+  render();
+}
+/// Replaces a screen with the next step of its task (a created invite, say). An action that
+/// finishes after the user has moved on changes its own screen, not the one on top.
+function swap(from: Screen, to: Screen): void {
+  const i = ui.stack.indexOf(from);
+  if (i < 0) return;
+  ui.stack[i] = to;
+  if (to.t === 'sync' && i === ui.stack.length - 1) startSync(to.mode, () => pop());
+  render();
+}
+/// Closes a screen when its task is done (if it's still open).
+function close(s: Screen): void {
+  const i = ui.stack.indexOf(s);
+  if (i > 0) ui.stack.splice(i, 1);
+  render();
+}
 
 const root = (): HTMLElement => document.getElementById('app')!;
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const time = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const day = (ts: number): string => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
-/// ISO date (§10.1): 2026-12-04, in local time.
+/// ISO date (§10.1), in local time.
 const isoDay = (ts: number): string => {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-const sigil = (pool: string, px = 36): string => renderSigilSvg(pool, px);
+const sigil = (pool: string, px = 40): string => renderSigilSvg(pool, px);
 const qr = (text: string): string => {
   try {
-    return renderQrCodeSvg(text, 220);
+    return renderQrCodeSvg(text, 240);
   } catch {
-    return '<p class="muted small">Too long for a QR code; copy the link instead.</p>';
+    return '';
   }
 };
+
+/// An identity hash in four rows of four groups, first and last groups marked: people check
+/// the first and last four characters at a glance (§10.1).
+function hashRows(h: string): string {
+  const groups = h.match(/.{4}/g) ?? [];
+  const rows: string[] = [];
+  for (let r = 0; r < groups.length; r += 4) {
+    rows.push(
+      groups
+        .slice(r, r + 4)
+        .map((g, i) => (r + i === 0 || r + i === groups.length - 1 ? `<b>${g}</b>` : g))
+        .join(' '),
+    );
+  }
+  return `<code class="hash" aria-label="${h}">${rows.join('<br>')}</code>`;
+}
 
 // The brand marks (web/brand/), inline so they take no extra request; ids are prefixed per use.
 const ICON = (id: string, px: number): string =>
@@ -71,27 +121,73 @@ export function setUpdate(apply: () => void, info: string): void {
   render();
 }
 
-// ---- rendering ----------------------------------------------------------------------------
+// ---- the frame of every screen --------------------------------------------------------------
+
+interface Parts {
+  title: string;
+  /// Extra content in the bar, after the title (icon buttons).
+  tools?: string;
+  /// Replaces the plain title (the home screen's brand, a conversation's contact).
+  head?: string;
+  body: string;
+  footer?: string;
+  /// The body scrolls to its end (a conversation).
+  bottom?: boolean;
+  /// A Back button: the stack's, or a given action.
+  back?: string | false;
+}
+
+function frame(p: Parts): string {
+  const back = p.back === undefined ? (ui.stack.length > 1 ? 'data-action="back"' : '') : p.back || '';
+  return `<div class="screen">
+    <header class="bar">${back ? `<button class="icon back" ${back} aria-label="Back">‹</button>` : ''}<div class="bar-title">${p.head ?? `<h1>${p.title}</h1>`}</div>${p.tools ?? ''}</header>
+    ${banners()}
+    <main class="body ${p.bottom ? 'to-end' : ''}" id="body">${p.body}</main>
+    ${p.footer ? `<footer class="actions">${p.footer}</footer>` : ''}
+  </div>`;
+}
+
+/// One plain screen outside the stack (onboarding, lock).
+const single = (p: Parts): string => `<div class="app">${frame({ back: false, ...p })}</div>`;
+
+const btn = (label: string, action: string, attrs = '', kind = ''): string => `<button class="${kind}" data-action="${action}" ${attrs} ${ui.busy ? 'disabled' : ''}>${label}</button>`;
+const nav = (label: string, go: string, sub = ''): string =>
+  `<button class="row nav" data-action="go" data-go="${go}"><span class="row-text"><span>${label}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</span><span class="chev" aria-hidden="true">›</span></button>`;
+
+// ---- rendering ------------------------------------------------------------------------------
+
+/// A pointer is pressed: re-rendering now would replace the element under it and lose the tap.
+let pressed = false;
+let deferred = false;
 
 export function render(): void {
+  if (pressed) {
+    deferred = true;
+    return;
+  }
   const r = root();
   const focused = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-  const keep = focused?.id ? { id: focused.id, value: focused.value, start: focused.selectionStart, end: focused.selectionEnd } : null;
-  // Typed-in values survive re-rendering (read-only fields are regenerated).
+  const keep = focused?.id ? { id: focused.id, start: focused.selectionStart, end: focused.selectionEnd } : null;
+  // Typed-in values survive re-rendering on the same screen (read-only fields are regenerated).
+  const same = r.dataset.screen === screenKey();
   const typed = new Map<string, string | boolean>();
-  for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
-    if (el.readOnly) continue;
-    if (el.type === 'checkbox') typed.set(`${el.name}=${el.value}`, el.checked);
-    else typed.set(el.id, el.value);
+  if (same) {
+    for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
+      if (el.readOnly) continue;
+      if (el.type === 'checkbox') typed.set(`${el.name}=${el.value}`, el.checked);
+      else typed.set(el.id, el.value);
+    }
   }
-  r.innerHTML = view() + modal() + notices();
+  const scroll = document.getElementById('body')?.scrollTop ?? 0;
+  r.innerHTML = view() + notices();
+  r.dataset.screen = screenKey();
   for (const el of r.querySelectorAll<HTMLInputElement>('input[id], textarea[id], input[name]')) {
     if (el.readOnly) continue;
     const v = el.type === 'checkbox' ? typed.get(`${el.name}=${el.value}`) : typed.get(el.id);
     if (typeof v === 'boolean') el.checked = v;
     else if (typeof v === 'string' && el.type !== 'file') el.value = v;
   }
-  if (keep) {
+  if (keep && same) {
     const el = document.getElementById(keep.id) as HTMLInputElement | null;
     if (el) {
       el.focus();
@@ -102,36 +198,47 @@ export function render(): void {
       }
     }
   }
-  const list = document.getElementById('messages');
-  if (list) list.scrollTop = list.scrollHeight;
+  const body = document.getElementById('body');
+  if (body) body.scrollTop = body.classList.contains('to-end') ? body.scrollHeight : same ? scroll : 0;
+  const slot = document.getElementById('sync-slot');
+  if (slot) {
+    slot.replaceWith(syncElement());
+    syncAttached();
+  }
   attachMedia();
   const unread = [...app.convs.values()].reduce((n, c) => n + c.unread, 0);
   document.title = unread ? `(${unread}) saymore` : 'saymore';
 }
 
+const screenKey = (): string => (syncJoining() ? 'join' : app.identity?.pool && !A.isLocked() ? `${ui.stack.length}:${top().t}` : `pre:${ui.onboarding}`);
+
 function view(): string {
-  if (!app.ready) return '<main class="center"><p class="muted">Opening…</p></main>';
-  if (app.storageError) return center('Storage unavailable', `<p>${esc(app.storageError)}</p><p>saymore keeps your identity in this browser’s storage. Close other saymore tabs, check that this isn’t a private window, and reload.</p>`);
+  if (!app.ready) return single({ title: 'saymore', body: '<p class="hint">Opening…</p>' });
+  if (app.storageError)
+    return single({ title: 'Storage unavailable', body: `<p>${esc(app.storageError)}</p><p>saymore keeps your identity in this browser’s storage. Close other saymore tabs, check that this isn’t a private window, and reload.</p>` });
   const wiped = localStorage.getItem('saymore-wiped');
-  if (wiped && !app.identity) {
-    return center('This device was reset', `<p>${esc(wiped)}</p><button data-action="dismiss-wiped" class="primary">OK</button>`);
-  }
+  if (wiped && !app.identity) return single({ title: 'This device was reset', body: `<p>${esc(wiped)}</p>`, footer: btn('OK', 'dismiss-wiped', '', 'primary') });
   if (isIos() && !isStandalone()) return iosGate();
   if (!app.identity) return onboarding();
   if (A.isLocked()) {
-    if (A.hasPin()) return lockScreen();
+    if (A.lockKind() !== 'none') return lockScreen();
     autoUnlock();
-    return '<main class="center"><p class="muted">Opening…</p></main>';
+    return single({ title: 'saymore', body: '<p class="hint">Opening…</p>' });
   }
-  if (!app.identity.pool) return joining();
-  return main();
+  // A new device that hasn't joined an identity yet: the sync screen, linking this device.
+  // It stays on that screen after joining, for step 2 (the other device fetches from this one).
+  if (!app.identity.pool || syncJoining()) {
+    if (!syncActive()) startSync('join', () => render());
+    return single({ title: syncTitle(), body: '<div id="sync-slot"></div>' });
+  }
+  return `<div class="app">${screen()}</div>${app.call ? callView() : ''}`;
 }
 
-/// Without a PIN, the key opens without asking (D37).
+/// Without a device lock, the key opens without asking (D37).
 function autoUnlock(): void {
   if (ui.autoUnlocking) return;
   ui.autoUnlocking = true;
-  void A.unlockApp('')
+  void A.unlockApp()
     .then(afterUnlock)
     .catch((e) => A.notify((e as Error).message, 'error'))
     .finally(() => {
@@ -140,95 +247,156 @@ function autoUnlock(): void {
     });
 }
 
-const center = (title: string, body: string): string => `<main class="center"><section class="card narrow"><h1>${title}</h1>${body}</section></main>`;
-
 function iosGate(): string {
   const link = location.href.includes('#') ? location.href : '';
-  return center(
-    'Add saymore to your Home Screen',
-    `<p>On iPhone and iPad, saymore keeps your identity only when it runs from your Home Screen. Safari erases websites’ data after a week without use.</p>
+  return single({
+    title: 'Add saymore to your Home Screen',
+    body: `<p>On iPhone and iPad, saymore keeps your identity only when it runs from your Home Screen. Safari erases websites’ data after a week without use.</p>
      <ol><li>Tap <b>Share</b> <span aria-hidden="true">↑</span> in Safari’s toolbar.</li><li>Choose <b>Add to Home Screen</b>.</li><li>Open saymore from your Home Screen.</li></ol>
-     ${link ? `<p>You opened a link. Copy it now, then paste it into saymore once it’s open:</p><button data-action="copy" data-text="${esc(link)}">Copy the link</button>` : ''}`,
-  );
+     ${link ? '<p>You opened a link. Copy it now, then paste it into saymore once it’s open.</p>' : ''}`,
+    footer: link ? btn('Copy the link', 'copy', `data-text="${esc(link)}"`, 'primary') : '',
+  });
 }
 
 function onboarding(): string {
-  const pending = app.pendingLink;
   if (ui.onboarding === 'welcome') {
-    return `<main class="center"><section class="card narrow welcome">
-       <div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
-       <p class="tagline">/ stay connected with family and friends /</p>
-       ${pending ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}
-       <div class="stack center-buttons"><button class="primary" data-action="onb" data-step="create">I’m new — set me up</button>
-       <button data-action="onb" data-step="join">I already use saymore on another device</button></div></section></main>`;
+    return `<div class="app"><div class="screen welcome">
+      <main class="body"><div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
+      <p class="tagline">/ stay connected with family and friends /</p>
+      ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}</main>
+      <footer class="actions">${btn('I’m new — set me up', 'onb', 'data-step="create"', 'primary')}${btn('I already use saymore on another device', 'join')}</footer></div></div>`;
   }
-  const joining = ui.onboarding === 'join';
-  return center(
-    'Set up this device',
-    `<label>Display name<input id="dname" autocomplete="name"></label>
-     <label>Choose a PIN (optional, minimum 6 digits)<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password"></label>
-     <label>Re-enter your PIN for confirmation<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password"></label>
-     <div class="center-buttons"><button data-action="onb" data-step="welcome">Back</button>
-     <button class="primary" data-action="${joining ? 'join-setup' : 'create-setup'}" ${ui.busy ? 'disabled' : ''}>Continue</button></div>`,
-  );
-}
-
-/// A new device that has its key but hasn't joined an identity yet (D33).
-function joining(): string {
-  if (fetchOpen()) return '<main class="center"></main>';
-  return center(
-    'Link this device',
-    `<p>On your other device, open <b>Settings → Devices → Link a new device</b>.</p>
-     <div class="center-buttons"><button class="primary" data-action="scan">Scan its code</button></div>`,
-  );
+  return single({
+    title: 'Set up this device',
+    back: 'data-action="onb" data-step="welcome"',
+    body: '<label>Display name<input id="dname" autocomplete="name"></label>',
+    footer: btn('Continue', 'create-setup', '', 'primary'),
+  });
 }
 
 function lockScreen(): string {
-  return center(
-    'saymore is locked',
-    `<label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="current-password" autofocus></label><div class="center-buttons"><button class="primary" data-action="unlock-pin" ${ui.busy ? 'disabled' : ''}>Unlock</button></div>`,
-  );
+  if (A.lockKind() === 'pin') {
+    // An older device locked with a PIN: one last unlock converts it (D37).
+    return single({ title: 'saymore is locked', body: '<label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="current-password" autofocus></label>', footer: btn('Unlock', 'unlock', '', 'primary') });
+  }
+  return single({ title: 'saymore is locked', body: `<div class="brand">${ICON('li', 96)}</div>`, footer: btn('Unlock', 'unlock', '', 'primary') });
 }
 
-function main(): string {
+function banners(): string {
+  if (!app.identity?.pool || A.isLocked()) return '';
+  let out = '';
   const status = A.ownStatus();
-  let banner = '';
-  if (status === 'joining') banner = `<div class="banner">Waiting for your other device to approve this one… Keep saymore open on both.</div>`;
-  if (status === 'suspended')
-    banner = `<div class="banner danger">One of your devices suspended this device. If that wasn’t you, contest it within 7 days. <button data-action="contest">Contest</button></div>`;
+  if (status === 'joining') out += '<div class="banner">Waiting for your other device to approve this one…</div>';
+  if (status === 'suspended') out += `<div class="banner danger">One of your devices suspended this device. If that wasn’t you, contest it within 7 days. ${btn('Contest', 'contest')}</div>`;
   const st = A.myState();
-  if (st?.suspensions.some((s) => s.contested)) banner += `<div class="banner danger">Your devices disagree about a suspension. Settle it with your recovery code. <button data-action="modal" data-m="resolve">Settle</button></div>`;
-  for (const [h, p] of app.proposals) banner += `<div class="banner">${esc(A.describeOp(p.op))}? <button data-action="approve" data-h="${h}">Approve</button> <button class="link" data-action="reject" data-h="${h}">Ignore</button></div>`;
-  if (ui.updateReady) banner += `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). <button data-action="update">Update</button></div>`;
+  if (st?.suspensions.some((s) => s.contested)) out += `<div class="banner danger">Your devices disagree about a suspension. Settle it with your recovery code. ${btn('Settle', 'go', 'data-go="resolve"')}</div>`;
+  for (const [h, p] of app.proposals) out += `<div class="banner">${esc(A.describeOp(p.op))}? ${btn('Approve', 'approve', `data-h="${h}"`)} ${btn('Ignore', 'reject', `data-h="${h}"`)}</div>`;
+  if (ui.updateReady) out += `<div class="banner">A new version of saymore is ready (${esc(ui.updateInfo)}). ${btn('Update', 'update')}</div>`;
   for (const [conv, c] of app.incomingCalls)
-    banner += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. <button data-action="join-call" data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}">Join</button> <button class="link" data-action="dismiss-call" data-conv="${conv}">Dismiss</button></div>`;
-  const convOpen = ui.conv && app.convs.has(ui.conv);
-  return `<div class="shell ${convOpen ? 'has-conv' : ''}">${sidebar()}<main class="pane">${banner}${convOpen ? conversation(app.convs.get(ui.conv!)!) : empty()}</main>${app.call ? callView() : ''}</div>`;
+    out += `<div class="banner ok">${esc(A.memberName(c.from))} is calling in “${esc(A.convTitle(app.convs.get(conv)!))}”. ${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`)} ${btn('Dismiss', 'dismiss-call', `data-conv="${conv}"`)}</div>`;
+  return out;
 }
 
-function sidebar(): string {
+// ---- screens --------------------------------------------------------------------------------
+
+function screen(): string {
+  const s = top();
+  switch (s.t) {
+    case 'home':
+      return home();
+    case 'conv':
+      return app.convs.has(s.id) ? conversation(app.convs.get(s.id)!) : home();
+    case 'info':
+      return info(s.conv);
+    case 'invite':
+      return s.link
+        ? frame({
+            title: 'Invite link',
+            body: `<p>Send this link through email or any messenger. It works once and expires in 7 days.</p><textarea readonly rows="4" id="invlink">${esc(s.link)}</textarea><div class="qr">${qr(s.link)}</div>`,
+            footer: share(s.link),
+          })
+        : frame({
+            title: 'Invite someone',
+            body: `<label>Who is this for? Only you see this name.<input id="note" placeholder="e.g. Mom"></label>
+              ${A.ownTickets().length ? '' : '<p class="note">You don’t have a hub, so they’ll need one. Their app will give them a reply to send back to you.</p>'}`,
+            footer: btn('Create invite link', 'make-invite', '', 'primary'),
+          });
+    case 'paste':
+      return frame({ title: 'Paste a link', body: '<label>An invite, a reply, or a hub pairing link<textarea id="pasted" rows="5"></textarea></label>', footer: btn('Open', 'use-pasted', '', 'primary') });
+    case 'accept':
+      return frame({
+        title: 'You’ve been invited',
+        body: `<div class="who">${sigil(hex(s.inv.pool), 64)}</div><label>What do you want to call them? Only you see this name.<input id="cname" placeholder="e.g. Alice"></label>`,
+        footer: btn('Add contact', 'accept-invite', '', 'primary'),
+      });
+    case 'reply':
+      return frame({
+        title: 'Send this reply back',
+        body: `<p>${esc(s.name || 'They')} don’t have a hub, so send them this reply through the same channel. When they open it, you’re connected.</p><textarea readonly rows="4">${esc(s.link)}</textarea><div class="qr">${qr(s.link)}</div>`,
+        footer: share(s.link),
+      });
+    case 'pair':
+      return pairScreen(s.inv);
+    case 'channel': {
+      const opts = [...app.contacts.values()].map((c) => `<label class="row check"><input type="checkbox" name="member" value="${c.pool}">${sigil(c.pool, 32)}<span>${esc(c.name)}</span></label>`).join('');
+      return frame({
+        title: 'New channel',
+        body: `<p class="hint">Members are fixed when you create it. People can leave, but nobody can be added later.</p><div class="list">${opts}</div><label>Name (only you see it)<input id="chname"></label>`,
+        footer: btn('Create channel', 'make-channel', '', 'primary'),
+      });
+    }
+    case 'settings':
+      return settings();
+    case 'profile':
+      return frame({
+        title: 'Profile',
+        body: `<p class="label">Identity metadata:</p><div class="who">${sigil(A.myPool(), 64)}${hashRows(A.myPool())}</div>
+          <label>Display name<input id="dname" value="${esc(app.profile.name)}"></label>`,
+        footer: btn('Save', 'save-name', '', 'primary'),
+      });
+    case 'security':
+      return security();
+    case 'devices':
+      return devices();
+    case 'prefs':
+      return prefs();
+    case 'hubs':
+      return hubs(s.why);
+    case 'recovery':
+      return frame({
+        title: 'Recovery code',
+        body: `${s.replacing ? '<p class="note">Your current recovery code stops working once you save this one.</p>' : ''}
+          <p>It settles disagreements between your devices, for example if a stolen device fights back. Write it down and keep it somewhere safe; it isn’t stored anywhere.</p>
+          <p class="code">${s.code}</p><label>Type it again to confirm<input id="rconfirm" autocomplete="off"></label>`,
+        footer: btn('I’ve saved it', 'confirm-recovery', '', 'primary'),
+      });
+    case 'resolve':
+      return resolve();
+    case 'sync':
+      return frame({ title: syncTitle(), body: '<div id="sync-slot"></div>' });
+  }
+}
+
+const share = (link: string): string =>
+  `${'share' in navigator ? btn('Share…', 'share', `data-text="${esc(link)}"`, 'primary') : ''}${btn('Copy', 'copy', `data-text="${esc(link)}"`, 'share' in navigator ? '' : 'primary')}`;
+
+function home(): string {
   const convs = [...app.convs.values()].filter((c) => c.id !== A.selfConvId()).sort((a, b) => b.last - a.last);
   const items = convs
     .map((c) => {
       const online = A.convOnline(c);
       const left = c.left.includes(A.myPool());
-      const ico = c.kind === 1 ? sigil(c.peer!, 34) : `<span class="chan-ico">#</span>`;
-      return `<button class="conv-item ${ui.conv === c.id ? 'active' : ''}" data-action="open" data-conv="${c.id}">${ico}<span class="ci-text"><span class="ci-title">${esc(A.convTitle(c))}</span><span class="ci-sub">${left ? 'You left' : online ? 'Online' : 'Offline: no hub online'}</span></span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="dot ${online ? 'on' : ''}"></span></button>`;
+      const ico = c.kind === 1 ? sigil(c.peer!, 40) : '<span class="chan">#</span>';
+      return `<button class="row conv-item" data-action="open" data-conv="${c.id}">${ico}<span class="row-text"><span class="ci-title">${esc(A.convTitle(c))}</span><span class="sub">${left ? 'You left' : online ? 'Online' : 'Offline: no hub online'}</span></span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="dot ${online ? 'on' : ''}"></span></button>`;
     })
     .join('');
-  return `<aside class="side">
-    <header class="me">${sigil(A.myPool(), 32)}<span class="grow"><b>${esc(app.profile.name || 'You')}</b></span>
-      <button class="icon" title="Settings" data-action="modal" data-m="settings" aria-label="Settings">⚙</button></header>
-    <div class="side-actions"><button class="primary" data-action="modal" data-m="invite">Invite someone</button>
-      <button data-action="modal" data-m="channel" ${app.contacts.size < 2 ? 'disabled title="A channel needs at least two contacts"' : ''}>New channel</button>
-      <button data-action="modal" data-m="paste">Paste a link</button></div>
-    <nav class="convs">${items || '<p class="muted small pad">No conversations yet.</p>'}</nav></aside>`;
-}
-
-function empty(): string {
-  const any = app.convs.size > (app.convs.has(A.selfConvId()) ? 1 : 0);
-  if (any) return '<section class="empty"><h2>Pick a conversation</h2></section>';
-  return `<section class="empty"><h2>Start by inviting someone</h2><div class="center-buttons"><button class="primary" data-action="modal" data-m="invite">Invite someone</button></div></section>`;
+  return frame({
+    title: 'saymore',
+    head: `<span class="home-brand">${ICON('hi', 32)}${WORDMARK('hw', 64)}</span>`,
+    tools: `<button class="icon me" data-action="go" data-go="settings" aria-label="Settings" title="Settings">${sigil(A.myPool(), 32)}</button>`,
+    body: items ? `<nav class="list">${items}</nav>` : '<div class="empty"><h2>Start by inviting someone</h2></div>',
+    footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}<div class="pair-row">${btn('New channel', 'go', `data-go="channel" ${app.contacts.size < 2 ? 'disabled title="A channel needs at least two contacts"' : ''}`)}${btn('Paste a link', 'go', 'data-go="paste"')}</div>`,
+  });
 }
 
 function statusMark(m: A.Msg): string {
@@ -264,27 +432,31 @@ function conversation(c: A.Conv): string {
         }
         const forMe = inv && hex(inv.bound) === A.myPool();
         body = mine
-          ? '<p class="muted">You offered a private chat.</p>'
+          ? '<p class="hint">You offered a private chat.</p>'
           : forMe
-            ? `<p>${esc(A.memberName(m.pool))} invited you to a private chat.</p><button data-action="accept-private" data-msg="${m.id}">Accept</button>`
-            : `<p class="muted">${esc(A.memberName(m.pool))} offered someone a private chat.</p>`;
+            ? `<p>${esc(A.memberName(m.pool))} invited you to a private chat.</p>${btn('Accept', 'accept-private', `data-msg="${m.id}"`)}`
+            : `<p class="hint">${esc(A.memberName(m.pool))} offered someone a private chat.</p>`;
       }
-      const who = c.kind === 2 && !mine ? `<span class="who">${esc(A.memberName(m.pool))}</span>` : '';
+      const who = c.kind === 2 && !mine ? `<span class="who-name">${esc(A.memberName(m.pool))}</span>` : '';
       return `${sep}<div class="msg ${mine ? 'mine' : ''}">${who}${body}<span class="meta">${time(m.ts)} ${mine ? statusMark(m) : ''}</span></div>`;
     })
     .join('');
   void A.markRead(c.id);
-  const via = online ? `Online via ${hubs.map((h) => (A.ownTickets().some((t) => hex(t.hub) === h.key) ? 'your hub' : 'their hub')).join(', ')}` : 'Offline: no hub online. Messages wait here and go out when one comes online.';
-  return `<section class="conv">
-    <header class="conv-head"><button class="icon back" data-action="back" aria-label="Back">‹</button>${c.kind === 1 ? sigil(c.peer!, 34) : '<span class="chan-ico">#</span>'}
-      <span class="grow"><b>${esc(A.convTitle(c))}</b><span class="muted small">${esc(via)}</span></span>
-      <button class="icon" title="Voice call" data-action="call" data-video="0" ${online && !left ? '' : 'disabled'} aria-label="Voice call">☎</button>
+  const via = online ? `Online via ${hubs.map((h) => (A.ownTickets().some((t) => hex(t.hub) === h.key) ? 'your hub' : 'their hub')).join(', ')}` : 'Offline: no hub online';
+  return frame({
+    title: esc(A.convTitle(c)),
+    head: `${c.kind === 1 ? sigil(c.peer!, 32) : '<span class="chan small">#</span>'}<span class="bar-text"><b>${esc(A.convTitle(c))}</b><span class="sub">${esc(via)}</span></span>`,
+    tools: `<button class="icon" title="Voice call" data-action="call" data-video="0" ${online && !left ? '' : 'disabled'} aria-label="Voice call">☎</button>
       <button class="icon" title="Video call" data-action="call" data-video="1" ${online && !left ? '' : 'disabled'} aria-label="Video call">▶</button>
-      <button class="icon" title="Details" data-action="modal" data-m="info" data-conv="${c.id}" aria-label="Details">ℹ</button></header>
-    <div id="messages" class="messages">${rows || '<p class="muted center-text">No messages yet.</p>'}</div>
-    ${left ? '<p class="muted pad">You left this channel.</p>' : `<form class="composer" data-action="send"><button type="button" class="icon" data-action="attach" title="Attach a file" aria-label="Attach a file">+</button>
+      <button class="icon" title="Details" data-action="go" data-go="info" aria-label="Details">ⓘ</button>`,
+    body: `<div id="messages" class="messages">${rows || '<p class="hint center">No messages yet.</p>'}</div>`,
+    bottom: true,
+    footer: left
+      ? '<p class="hint">You left this channel.</p>'
+      : `<form class="composer" data-action="send"><button type="button" class="icon" data-action="attach" title="Attach a file" aria-label="Attach a file">+</button>
       <textarea id="compose" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="primary" type="submit">Send</button>
-      <input type="file" id="file" hidden></form>`}</section>`;
+      <input type="file" id="file" hidden></form>`,
+  });
 }
 
 function attachment(conv: string, hash: Uint8Array, mime: string, name: string, size: number): string {
@@ -296,14 +468,168 @@ function attachment(conv: string, hash: Uint8Array, mime: string, name: string, 
   if (url && mime.startsWith('video/')) return `<video class="att" src="${url}" controls></video>`;
   if (url && mime.startsWith('audio/')) return `<audio src="${url}" controls></audio>`;
   if (url) return `<a class="file" href="${url}" download="${esc(name)}">${esc(name)}</a>`;
-  return `<button class="file" data-action="fetch" data-conv="${conv}" data-hash="${key}" data-mime="${esc(mime)}">${esc(name)} <span class="muted small">(${(size / 1e6).toFixed(1)} MB)</span></button>${progress}`;
+  return `<button class="file" data-action="download" data-conv="${conv}" data-hash="${key}" data-mime="${esc(mime)}">${esc(name)} <span class="sub">(${(size / 1e6).toFixed(1)} MB)</span></button>${progress}`;
+}
+
+function info(id: string): string {
+  const c = app.convs.get(id);
+  if (!c) return home();
+  const rr = `<label class="row check"><input type="checkbox" data-action="toggle-rr" ${c.readReceipts ? 'checked' : ''}><span>Send read receipts here</span></label>`;
+  if (c.kind === 1) {
+    const ct = app.contacts.get(c.peer!);
+    return frame({
+      title: 'Contact',
+      body: `<div class="who">${sigil(c.peer!, 64)}${hashRows(c.peer!)}</div><label>Name (only you see it)<input id="rename" value="${esc(ct?.name ?? '')}"></label>${rr}`,
+      footer: btn('Save name', 'rename', '', 'primary'),
+    });
+  }
+  const members = c.members
+    .map(
+      (p) =>
+        `<li class="row">${sigil(p, 32)}<span class="row-text"><span>${esc(A.memberName(p))}</span>${c.left.includes(p) ? '<span class="sub">left</span>' : ''}</span>${p !== A.myPool() && !app.contacts.has(p) && !c.left.includes(p) ? btn('Private chat', 'private', `data-pool="${p}"`) : ''}</li>`,
+    )
+    .join('');
+  return frame({
+    title: 'Channel',
+    body: `<label>Name (only you see it)<input id="rename" value="${esc(c.name ?? '')}"></label><h2>Members</h2><ul class="list">${members}</ul>${rr}`,
+    footer: `${btn('Save name', 'rename', '', 'primary')}${c.left.includes(A.myPool()) ? '' : btn('Leave channel', 'leave', '', 'danger')}`,
+  });
+}
+
+function settings(): string {
+  const st = A.myState();
+  const devs = st?.keys.filter((k) => k.role === A.Role.Device).length ?? 1;
+  const hubsN = A.ownTickets().length;
+  const weeks = app.fetchSettings.weeks;
+  return frame({
+    title: 'Settings',
+    body: `<nav class="list">
+      ${nav('Profile', 'profile', esc(app.profile.name || 'No display name'))}
+      ${nav('Security', 'security', `${ui.lockAvailable ? (A.lockKind() === 'device' ? 'Device lock on · ' : 'Device lock off · ') : ''}Recovery code ${st?.recovery ? 'set' : 'not set'}`)}
+      ${nav('Devices', 'devices', `${devs} device${devs === 1 ? '' : 's'}`)}
+      ${nav('Sync preferences', 'prefs', `Recent conversations: ${weeks ? `${weeks} week${weeks === 1 ? '' : 's'}` : 'everything'}`)}
+      ${nav('Hubs', 'hubs', hubsN ? `${hubsN} hub${hubsN === 1 ? '' : 's'}` : 'None installed')}
+    </nav>`,
+  });
+}
+
+function security(): string {
+  const st = A.myState()!;
+  const lock = ui.lockAvailable
+    ? `<label class="row check"><input type="checkbox" data-action="device-lock" ${A.lockKind() === 'device' ? 'checked' : ''}><span class="row-text"><span>Lock with this device’s unlock</span><span class="sub">Face ID, fingerprint or screen lock, each time saymore opens</span></span></label>`
+    : '';
+  return frame({
+    title: 'Security',
+    body: `${lock}<p class="row">Recovery code: <b>${st.recovery ? 'set' : 'not set'}</b></p>`,
+    footer: btn(st.recovery ? 'Regenerate recovery code' : 'Generate recovery code', 'recovery', '', st.recovery ? '' : 'primary'),
+  });
+}
+
+function devices(): string {
+  const st = A.myState()!;
+  const devs = st.keys.filter((k) => k.role === A.Role.Device);
+  const rows = devs
+    .map((k) => {
+      const h = hex(k.key);
+      const mine = A.eq(k.key, A.myPub());
+      const susp = A.isSuspended(st, k.key);
+      const name = app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`;
+      return `<li class="row"><span class="row-text"><span><code class="date">${isoDay(k.added)}</code> ${esc(name)}${mine ? ' <span class="this">(this device)</span>' : ''}</span>${susp ? '<span class="sub">suspended</span>' : ''}</span>${!mine && !susp ? btn('Suspend', 'suspend', `data-key="${h}"`, 'danger') : ''}</li>`;
+    })
+    .join('');
+  const others = devs.some((k) => !A.eq(k.key, A.myPub()) && !A.isSuspended(st, k.key));
+  return frame({
+    title: 'Devices',
+    body: `<ul class="list bullets">${rows}</ul>${others ? '<p class="hint">Suspending a lost device cuts it off at once. It’s removed after 7 days unless it contests.</p>' : ''}`,
+    footer: `${btn('Link a new device', 'link-device', '', 'primary')}${devs.length > 1 ? btn('Sync with another device', 'sync') : ''}`,
+  });
+}
+
+function prefs(): string {
+  const f = app.fetchSettings;
+  const weeks = ([[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [0, 'Everything']] as const)
+    .map(([v, l]) => `<option value="${v}" ${f.weeks === v ? 'selected' : ''}>${l}</option>`)
+    .join('');
+  return frame({
+    title: 'Sync preferences',
+    body: `<label>Sync recent conversations up to:<select id="fweeks" data-action="fetch-weeks">${weeks}</select></label>
+      <label class="row check"><input type="checkbox" data-action="fetch-limit" ${f.limit ? 'checked' : ''}><span>Limit data transferred on low-bandwidth connections</span></label>`,
+  });
+}
+
+/// Whether an address is reachable only inside its own network (RFC 1918, CGNAT, link-local, ULA).
+const localOnly = (ip: string): boolean => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|fe80:|f[cd])/i.test(ip);
+
+/// Where a hub has no public IPv4 address, what to do about it (shown only in context).
+function reachHint(addrs: string[], port: number): string {
+  if (addrs.some((a) => a.includes('.') && !localOnly(a))) return '';
+  const lan = addrs.find((a) => a.includes('.'));
+  const v6 = addrs.some((a) => a.includes(':') && !localOnly(a));
+  return `<p class="note">Your router didn’t open this hub’s port by itself, so outside your home network it can be reached ${v6 ? 'only over IPv6, if your router lets it through' : 'not at all'}. In your router’s settings, forward <b>UDP port ${port}</b>${lan ? ` to <b>${esc(lan)}</b>` : ''}.</p>`;
+}
+
+function pairScreen(inv: Invite): string {
+  const t = inv.tickets[0];
+  const addrs = t?.rec.addrs ?? [];
+  return frame({
+    title: 'Add this hub?',
+    body: `<p>This adds the hub at <b>${esc(addrs.join(', '))}</b> (port ${t?.rec.port}) to your identity. It will carry your conversations and hold messages while your devices are offline.</p>${t ? reachHint(addrs, t.rec.port) : ''}`,
+    footer: btn('Add hub', 'pair', '', 'primary'),
+  });
+}
+
+function hubs(why?: string): string {
+  const st = A.myState()!;
+  const rows = st.hubs
+    .map((h) => {
+      const k = hex(h.key);
+      const adm = app.hubAdmin.get(k);
+      const s = A.hubState(k);
+      const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
+      return `<li class="hub"><p><b>${esc(h.rec.addrs.join(', '))}</b> port ${h.rec.port} <span class="dot ${s === 'open' ? 'on' : ''}"></span> ${s === 'open' ? 'online' : 'offline'}</p>
+        ${adm ? `<p class="sub">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')} · mapping: ${esc(adm.portmap_method ?? '')}</p>` : ''}
+        ${adm?.last_external ? '' : reachHint(h.rec.addrs, h.rec.port)}
+        ${adm ? `<label>Keep history (days, 0 = forever)<input id="ret-${k}" value="${esc(adm.retention_days || '0')}"></label>` : ''}
+        <div class="pair-row">${adm ? btn('Save', 'hub-save', `data-key="${k}"`) : s === 'open' ? btn('Details', 'hub-admin', `data-key="${k}"`) : ''}${btn('Remove', 'hub-remove', `data-key="${k}"`, 'danger')}</div></li>`;
+    })
+    .join('');
+  const intro = rows
+    ? `<ul class="list">${rows}</ul>`
+    : `<p>You don’t have a hub installed.</p>
+       <p>A hub is a small program for an always-on Linux computer: a home server, a Raspberry Pi or a rented server. It connects you with the people you talk to and keeps your messages while your devices are offline.</p>
+       <p>At least one person in a conversation needs to have a hub that is installed and reachable.</p>`;
+  return frame({
+    title: 'Hubs',
+    body: `${why ? `<p class="note">${esc(why)}</p>` : ''}${intro}
+      <h2>Install a hub</h2>
+      <p>On the Linux computer, unpack the download, then run:</p>
+      <pre class="cmds">sudo ./install.sh
+sudo -u saymore-hub saymore-hub pair</pre>
+      <p>Open the link it prints here, with <b>Paste a link</b>.</p>`,
+    footer: `<a class="button primary" href="${RELEASES}/saymore-hub-x86_64-linux.tar.gz" download>Download for x86-64</a><a class="button" href="${RELEASES}/saymore-hub-aarch64-linux.tar.gz" download>Download for ARM64</a>`,
+  });
+}
+
+function resolve(): string {
+  const st = A.myState()!;
+  const parties = new Set<string>();
+  for (const s of st.suspensions.filter((x) => x.contested)) {
+    parties.add(hex(s.by));
+    parties.add(hex(s.target));
+  }
+  const opts = [...parties].map((k) => `<label class="row check"><input type="checkbox" name="rm" value="${k}"><span>${k === hex(A.myPub()) ? 'This device' : esc(app.deviceNames[k] ?? `Device ${k.slice(0, 4)}`)}</span></label>`).join('');
+  return frame({
+    title: 'Settle with your recovery code',
+    body: `<p>Choose the device(s) to remove.</p><div class="list">${opts}</div><label>Recovery code<input id="rcode" autocomplete="off"></label>`,
+    footer: btn('Remove', 'resolve', '', 'danger'),
+  });
 }
 
 function callView(): string {
   const call = app.call!;
   const vids = [...call.remote.keys()].map((id) => `<video autoplay playsinline data-stream="${id}"></video>`).join('');
-  return `<div class="call"><div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="muted">Waiting for others to join…</p>'}</div>
-    <div class="call-bar"><span>${call.participants.length} in call${call.direct ? ' \u00b7 direct' : ' \u00b7 via hub'}</span><button class="danger" data-action="hangup">Hang up</button></div></div>`;
+  return `<div class="call"><div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="hint">Waiting for others to join…</p>'}</div>
+    <div class="call-bar"><span>${call.participants.length} in call${call.direct ? ' · direct' : ' · via hub'}</span><button class="danger" data-action="hangup">Hang up</button></div></div>`;
 }
 
 function attachMedia(): void {
@@ -320,171 +646,7 @@ function notices(): string {
   return `<div class="toasts" role="status" aria-live="polite">${app.notices.map((n) => `<div class="toast ${n.kind}">${esc(n.text)}</div>`).join('')}</div>`;
 }
 
-// ---- modals -------------------------------------------------------------------------------
-
-function modal(): string {
-  const m = ui.modal;
-  if (!m) return '';
-  const wrap = (title: string, body: string): string =>
-    `<div class="overlay" data-action="close-modal-bg"><div class="modal" role="dialog" aria-label="${title}"><header><h2>${title}</h2><button class="icon" data-action="close-modal" aria-label="Close">×</button></header>${body}</div></div>`;
-  const back = '<button data-action="modal" data-m="settings">Back</button>';
-  switch (m.t) {
-    case 'invite':
-      if (!m.link)
-        return wrap(
-          'Invite someone',
-          `<p>Who is this for? Only you see this note; it becomes their name in your contacts.</p><label>Note<input id="note" placeholder="e.g. Mom"></label>
-           ${A.ownTickets().length ? '' : '<p class="note">You have no hub, so they’ll need one: their app will give them a reply to send back to you.</p>'}
-           <button class="primary" data-action="make-invite" ${ui.busy ? 'disabled' : ''}>Create invite link</button>`,
-        );
-      return wrap(
-        'Invite link',
-        `<p>Send this link through email or any messenger. It works once and expires in 7 days.</p><textarea readonly rows="4" id="invlink">${esc(m.link)}</textarea>
-         <div class="row"><button class="primary" data-action="copy" data-text="${esc(m.link)}">Copy</button>${'share' in navigator ? `<button data-action="share" data-text="${esc(m.link)}">Share…</button>` : ''}</div><div class="qr">${qr(m.link)}</div>`,
-      );
-    case 'paste':
-      return wrap('Paste a link', `<p>Paste an invite, a reply, or a hub pairing link.</p><textarea id="pasted" rows="4"></textarea><button class="primary" data-action="use-pasted">Open</button>`);
-    case 'accept':
-      return wrap(
-        'You’ve been invited',
-        `<div class="who-card">${sigil(hex(m.inv.pool), 48)}<p>Someone invited you to talk on saymore. What do you want to call them? Only you see this name.</p></div>
-         <label>Name<input id="cname" placeholder="e.g. Alice"></label><button class="primary" data-action="accept-invite" ${ui.busy ? 'disabled' : ''}>Add contact</button>`,
-      );
-    case 'reply':
-      return wrap(
-        'Send this reply back',
-        `<p>${esc(m.name || 'They')} don’t have a hub, so send them this reply through the same channel. When they open it, you’re connected.</p><textarea readonly rows="4">${esc(m.link)}</textarea>
-         <div class="row"><button class="primary" data-action="copy" data-text="${esc(m.link)}">Copy</button>${'share' in navigator ? `<button data-action="share" data-text="${esc(m.link)}">Share…</button>` : ''}</div><div class="qr">${qr(m.link)}</div>`,
-      );
-    case 'pair':
-      return wrap(
-        'Add this hub?',
-        `<p>This adds the hub at <b>${esc(m.inv.tickets[0]?.rec.addrs.join(', ') ?? '')}</b> (port ${m.inv.tickets[0]?.rec.port}) to your identity. It will carry your conversations and hold messages while your devices are offline.</p>
-         <button class="primary" data-action="pair" ${ui.busy ? 'disabled' : ''}>Add hub</button>`,
-      );
-    case 'channel': {
-      const opts = [...app.contacts.values()].map((c) => `<label class="check"><input type="checkbox" name="member" value="${c.pool}"> ${sigil(c.pool, 22)} ${esc(c.name)}</label>`).join('');
-      return wrap(
-        'New channel',
-        `<p>A channel’s members are fixed when you create it. People can leave, but nobody can be added later.</p><div class="checks">${opts}</div>
-         <label>Name (only you see it)<input id="chname"></label><button class="primary" data-action="make-channel" ${ui.busy ? 'disabled' : ''}>Create channel</button>`,
-      );
-    }
-    case 'info': {
-      const c = app.convs.get(m.conv)!;
-      const rr = `<label class="check"><input type="checkbox" data-action="toggle-rr" ${c.readReceipts ? 'checked' : ''}> Send read receipts here</label>`;
-      if (c.kind === 1) {
-        const ct = app.contacts.get(c.peer!);
-        return wrap(
-          'Contact',
-          `<div class="who-card">${sigil(c.peer!, 48)}<p class="mono small">${c.peer!.slice(0, 16)}…</p></div><label>Name<input id="rename" value="${esc(ct?.name ?? '')}"></label><button data-action="rename">Save name</button>${rr}`,
-        );
-      }
-      const members = c.members
-        .map(
-          (p) =>
-            `<li>${sigil(p, 22)} ${esc(A.memberName(p))}${c.left.includes(p) ? ' <span class="muted small">(left)</span>' : ''}${p !== A.myPool() && !app.contacts.has(p) && !c.left.includes(p) ? ` <button class="link" data-action="private" data-pool="${p}">Start private chat</button>` : ''}</li>`,
-        )
-        .join('');
-      return wrap(
-        'Channel',
-        `<label>Name (only you see it)<input id="rename" value="${esc(c.name ?? '')}"></label><button data-action="rename">Save name</button><h3>Members</h3><ul class="members">${members}</ul>${rr}
-         ${c.left.includes(A.myPool()) ? '' : '<button class="danger" data-action="leave">Leave channel</button>'}`,
-      );
-    }
-    case 'settings': {
-      const f = app.fetchSettings;
-      const weeks = ([[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [0, 'Everything']] as const)
-        .map(([v, l]) => `<option value="${v}" ${f.weeks === v ? 'selected' : ''}>${l}</option>`)
-        .join('');
-      return wrap(
-        'Settings',
-        `<div class="identity"><span class="muted small">Identity metadata:</span><div class="who-card">${sigil(A.myPool(), 48)}<code class="hash">${A.myPool()}</code></div></div>
-         <label>Display name<input id="dname" value="${esc(app.profile.name)}"></label>
-         <div class="center-buttons"><button data-action="save-name">Save name</button><button data-action="modal" data-m="pin">${A.hasPin() ? 'Change PIN' : 'Set a PIN'}</button></div>
-         <h3>Fetching from this device</h3>
-         <label>Recent conversations<select id="fweeks" data-action="fetch-weeks">${weeks}</select></label>
-         <label class="check"><input type="checkbox" data-action="fetch-att" ${f.attachments ? 'checked' : ''}> Include attachments when fetched by camera</label>
-         <div class="stack center-buttons"><button data-action="modal" data-m="devices">Devices</button><button data-action="modal" data-m="hubs">Hubs</button></div>`,
-      );
-    }
-    case 'pin':
-      return wrap(
-        A.hasPin() ? 'Change PIN' : 'Set a PIN',
-        `${A.hasPin() ? '<label>Current PIN<input id="pin0" type="password" inputmode="numeric" autocomplete="current-password"></label>' : ''}
-         <label>New PIN (minimum 6 digits${A.hasPin() ? '; leave empty to remove the PIN' : ''})<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password"></label>
-         <label>Re-enter your PIN for confirmation<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password"></label>
-         <div class="center-buttons">${back}<button class="primary" data-action="save-pin" ${ui.busy ? 'disabled' : ''}>Save</button></div>`,
-      );
-    case 'devices': {
-      const st = A.myState()!;
-      const devs = st.keys.filter((k) => k.role === A.Role.Device);
-      const rows = devs
-        .map((k) => {
-          const mine = A.eq(k.key, A.myPub());
-          const susp = A.isSuspended(st, k.key);
-          return `<li>${mine ? '<b>This device</b>' : `Device ${hex(k.key).slice(0, 8)}`} <span class="muted small">Device registered: ${isoDay(k.added)}${susp ? ' · suspended' : ''}</span>${!mine && !susp ? ` <button class="danger" data-action="suspend" data-key="${hex(k.key)}">Suspend</button>` : ''}</li>`;
-        })
-        .join('');
-      const others = devs.some((k) => !A.eq(k.key, A.myPub()) && !A.isSuspended(st, k.key));
-      return wrap(
-        'Devices',
-        `<ul class="members">${rows}</ul>
-         ${others ? '<p class="muted small">Suspending a lost device cuts it off at once. It’s removed after 7 days unless it contests.</p>' : ''}
-         <p>Recovery code: <b>${st.recovery ? 'set' : 'not set'}</b></p>
-         <div class="center-buttons"><button data-action="recovery">${st.recovery ? 'Regenerate recovery code' : 'Generate recovery code'}</button></div>
-         <div class="center-buttons">${back}<button data-action="fetch-devices">Fetch from another device</button><button class="primary" data-action="link-device">Link a new device</button></div>`,
-      );
-    }
-    case 'recovery':
-      return wrap(
-        'Your recovery code',
-        `${m.replacing ? '<p class="note">Your current recovery code stops working once you save this one.</p>' : ''}
-         <p>Write it down and keep it somewhere safe; it isn’t stored anywhere.</p>
-         <p class="code mono">${m.code}</p><label>Type it again to confirm<input id="rconfirm" autocomplete="off"></label>
-         ${A.hasPin() ? '<label>Your PIN<input id="rpin" type="password" inputmode="numeric" autocomplete="current-password"></label>' : ''}
-         <div class="center-buttons"><button data-action="modal" data-m="devices">Back</button><button class="primary" data-action="confirm-recovery" ${ui.busy ? 'disabled' : ''}>I’ve saved it</button></div>`,
-      );
-    case 'resolve': {
-      const st = A.myState()!;
-      const parties = new Set<string>();
-      for (const s of st.suspensions.filter((x) => x.contested)) {
-        parties.add(hex(s.by));
-        parties.add(hex(s.target));
-      }
-      const opts = [...parties].map((k) => `<label class="check"><input type="checkbox" name="rm" value="${k}"> ${k === hex(A.myPub()) ? 'This device' : `Device ${k.slice(0, 8)}`}</label>`).join('');
-      return wrap('Settle with your recovery code', `<p>Choose the device(s) to remove.</p><div class="checks">${opts}</div><label>Recovery code<input id="rcode" autocomplete="off"></label><button class="danger" data-action="resolve">Remove</button>`);
-    }
-    case 'hubs': {
-      const st = A.myState()!;
-      const rows = st.hubs
-        .map((h) => {
-          const k = hex(h.key);
-          const adm = app.hubAdmin.get(k);
-          const s = A.hubState(k);
-          const last = adm?.last_external ? `confirmed reachable ${Math.round((Date.now() - Number(adm.last_external)) / 60000)} min ago` : 'not yet confirmed from another network';
-          return `<li><b>${esc(h.rec.addrs.join(', '))}</b> port ${h.rec.port} <span class="dot ${s === 'open' ? 'on' : ''}"></span> ${s === 'open' ? 'online' : 'offline'}
-            ${adm ? `<div class="muted small">v${esc(adm.version ?? '')} · ${last} · ${(Number(adm.usage_bytes ?? 0) / 1e6).toFixed(1)} MB · calls up to ${esc(adm.call_cap ?? '?')} · mapping: ${esc(adm.portmap_method ?? '')}</div>
-              <label>Keep history (days, 0 = forever)<input id="ret-${k}" value="${esc(adm.retention_days || '0')}"></label><button data-action="hub-save" data-key="${k}">Save</button>` : s === 'open' ? `<button data-action="hub-admin" data-key="${k}">Details</button>` : ''}
-            <button class="danger" data-action="hub-remove" data-key="${k}">Remove</button></li>`;
-        })
-        .join('');
-      const intro = rows
-        ? `<ul class="members">${rows}</ul>`
-        : `<p>You don’t have a hub installed.</p>
-           <p>A hub is a small program for an always-on Linux computer: a home server, a Raspberry Pi or a rented server. It connects you with the people you talk to and keeps your messages while your devices are offline. In every conversation, at least one person needs a hub that is installed, running and reachable.</p>`;
-      return wrap(
-        'Hubs',
-        `${m.why ? `<p class="note">${esc(m.why)}</p>` : ''}${intro}
-         <div class="center-buttons"><a class="button primary" href="${RELEASES}/saymore-hub-x86_64-linux.tar.gz" download>Download for x86-64</a><a class="button primary" href="${RELEASES}/saymore-hub-aarch64-linux.tar.gz" download>Download for ARM64</a></div>
-         <p class="muted small footnote">Installation: on the Linux computer, unpack the download, run <code>sudo ./install.sh</code>, then <code>sudo -u saymore-hub saymore-hub pair</code>. Open the link it prints here with <b>Paste a link</b>.</p>
-         <div class="center-buttons">${back}</div>`,
-      );
-    }
-  }
-}
-
-// ---- events -------------------------------------------------------------------------------
+// ---- events ---------------------------------------------------------------------------------
 
 const val = (id: string): string => (document.getElementById(id) as HTMLInputElement | null)?.value ?? '';
 
@@ -501,14 +663,6 @@ async function guarded(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-/// The PIN typed twice; empty means no PIN (D37).
-function pinPair(): string {
-  const a = val('pin1');
-  if (a !== val('pin2')) throw new Error('The two PINs don’t match.');
-  if (a && !/^\d{6,}$/.test(a)) throw new Error('A PIN has a minimum of 6 digits.');
-  return a;
-}
-
 async function processPendingLink(): Promise<void> {
   const p = app.pendingLink;
   if (!p || !app.identity?.pool || A.isLocked()) return;
@@ -517,13 +671,13 @@ async function processPendingLink(): Promise<void> {
     if (p.kind === 'i') {
       const inv = A.inspectInvite(p.data);
       if (inv.kind === A.InviteKind.Device) A.notify('Devices now link by camera: Settings → Devices → Link a new device.', 'error');
-      else if (inv.kind === A.InviteKind.HubPairing) ui.modal = { t: 'pair', inv };
-      else ui.modal = { t: 'accept', inv };
+      else if (inv.kind === A.InviteKind.HubPairing) push({ t: 'pair', inv });
+      else push({ t: 'accept', inv });
     } else if (p.kind === 'r') {
       await A.acceptReply(p.data);
       A.notify('Connected.');
     } else if (p.kind === 'h') {
-      ui.modal = { t: 'pair', inv: A.inspectInvite(p.data) };
+      push({ t: 'pair', inv: A.inspectInvite(p.data) });
     }
   } catch (e) {
     A.notify((e as Error).message, 'error');
@@ -531,57 +685,48 @@ async function processPendingLink(): Promise<void> {
   render();
 }
 
+/// Screens reached by name from the "go" action.
+const GO: Record<string, () => Screen> = {
+  settings: () => ({ t: 'settings' }),
+  profile: () => ({ t: 'profile' }),
+  security: () => ({ t: 'security' }),
+  devices: () => ({ t: 'devices' }),
+  prefs: () => ({ t: 'prefs' }),
+  hubs: () => ({ t: 'hubs' }),
+  invite: () => ({ t: 'invite' }),
+  paste: () => ({ t: 'paste' }),
+  channel: () => ({ t: 'channel' }),
+  resolve: () => ({ t: 'resolve' }),
+};
+
 async function act(el: HTMLElement, e: Event): Promise<void> {
   const a = el.dataset.action!;
   const d = el.dataset;
+  const s = top();
   switch (a) {
+    case 'back':
+      return pop();
+    case 'go':
+      if (d.go === 'info' && s.t === 'conv') return push({ t: 'info', conv: s.id });
+      if (d.go === 'hubs') for (const h of A.myState()?.hubs ?? []) A.refreshHubAdmin(hex(h.key));
+      return push(GO[d.go!]());
     case 'onb':
       ui.onboarding = d.step as typeof ui.onboarding;
       return render();
     case 'create-setup':
       return guarded(async () => {
-        await A.createIdentity(pinPair(), val('dname'));
+        await A.createIdentity(val('dname'));
         await afterUnlock();
       });
-    case 'join-setup':
-      return guarded(async () => {
-        await A.createDeviceKey(pinPair(), val('dname'));
-        openFetch('scan');
-      });
-    case 'scan':
-      openFetch('scan');
-      return render();
-    case 'fetch-devices':
-      ui.modal = null;
-      openFetch('choose');
-      return render();
-    case 'save-name':
-      return guarded(async () => {
-        await A.setDisplayName(val('dname'));
-        A.notify('Saved.');
-      });
-    case 'save-pin':
-      return guarded(async () => {
-        const next = pinPair();
-        await A.changePin(val('pin0'), next);
-        ui.modal = { t: 'settings' };
-        A.notify(next ? 'PIN saved.' : 'PIN removed.');
-      });
-    case 'fetch-weeks':
-      await A.setFetchSettings({ weeks: Number((el as HTMLSelectElement).value) as A.FetchSettings['weeks'] });
-      return;
-    case 'fetch-att':
-      await A.setFetchSettings({ attachments: (el as HTMLInputElement).checked });
-      return;
-    case 'recovery':
-      ui.modal = { t: 'recovery', code: newRecoveryCode(), replacing: !!A.myState()?.recovery };
-      return render();
-    case 'unlock-pin':
+    case 'join':
+      // Everything else, the display name included, comes from the other device.
+      return guarded(() => A.createDeviceKey());
+    case 'unlock':
       return guarded(async () => {
         try {
-          await A.unlockApp(val('pin'));
+          await A.unlockApp(A.lockKind() === 'pin' ? val('pin') : undefined);
         } catch {
-          throw new Error('That PIN isn’t right.');
+          throw new Error(A.lockKind() === 'pin' ? 'That PIN isn’t right.' : 'saymore stays locked.');
         }
         await afterUnlock();
       });
@@ -589,25 +734,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       localStorage.removeItem('saymore-wiped');
       return render();
     case 'open':
-      ui.conv = d.conv!;
-      return render();
-    case 'back':
-      ui.conv = null;
-      return render();
-    case 'modal':
-      if (d.m === 'info') ui.modal = { t: 'info', conv: d.conv! };
-      else ui.modal = { t: d.m } as Modal;
-      if (d.m === 'hubs') for (const h of A.myState()?.hubs ?? []) A.refreshHubAdmin(hex(h.key));
-      return render();
-    case 'close-modal':
-      ui.modal = null;
-      return render();
-    case 'close-modal-bg':
-      if (e.target === el) {
-        ui.modal = null;
-        render();
-      }
-      return;
+      return push({ t: 'conv', id: d.conv! });
     case 'copy':
       await navigator.clipboard.writeText(d.text!).then(
         () => A.notify('Copied.'),
@@ -618,29 +745,29 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       await navigator.share({ text: d.text!, title: 'saymore' }).catch(() => undefined);
       return;
     case 'make-invite':
-      return guarded(async () => {
-        const note = val('note');
-        ui.modal = { t: 'invite', note, link: await A.createContactInvite(note) };
-      });
+      return guarded(async () => swap(s, { t: 'invite', link: await A.createContactInvite(val('note')) }));
     case 'use-pasted': {
       const p = A.parseLink(val('pasted'));
       if (!p) return A.notify('That doesn’t look like an saymore link.', 'error');
       app.pendingLink = p;
-      ui.modal = null;
+      close(s);
       return processPendingLink();
     }
     case 'accept-invite':
       return guarded(async () => {
-        if (ui.modal?.t !== 'accept') return;
+        if (s.t !== 'accept') return;
         const name = val('cname');
         try {
-          const reply = await A.acceptContactInvite(ui.modal.inv, name);
-          ui.modal = reply ? { t: 'reply', link: reply, name } : null;
-          if (!reply) A.notify('Contact added.');
+          const reply = await A.acceptContactInvite(s.inv, name);
+          if (reply) swap(s, { t: 'reply', link: reply, name });
+          else {
+            close(s);
+            A.notify('Contact added.');
+          }
         } catch (err) {
           // Only here, where it blocks what they're doing, does the app bring up hubs (§10.1).
           if ((err as Error).message !== 'needs-hub') throw err;
-          ui.modal = { t: 'hubs', why: `${name.trim() || 'They'} and you both have no hub, so you can’t connect yet. One of you needs one.` };
+          swap(s, { t: 'hubs', why: `${name.trim() || 'They'} and you both have no hub, so you can’t connect yet. One of you needs one.` });
         }
       });
     case 'accept-private':
@@ -649,97 +776,117 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
         if (!msg) return;
         const ct = decodeMessage(msg.bytes).content;
         if (ct.t !== 'private-invite') return;
-        const inv = A.inspectInvite(ct.invite);
-        await A.acceptContactInvite(inv, A.memberName(msg.pool));
+        await A.acceptContactInvite(A.inspectInvite(ct.invite), A.memberName(msg.pool));
         A.notify('Private chat ready.');
       });
     case 'pair':
       return guarded(async () => {
-        if (ui.modal?.t !== 'pair') return;
-        await A.pairHub(ui.modal.inv);
-        ui.modal = null;
+        if (s.t !== 'pair') return;
+        await A.pairHub(s.inv);
+        close(s);
       });
     case 'make-channel':
       return guarded(async () => {
         const members = [...document.querySelectorAll<HTMLInputElement>('input[name=member]:checked')].map((x) => x.value);
         if (members.length < 2) throw new Error('Pick at least two contacts.');
         try {
-          ui.conv = await A.createChannel(members, val('chname'));
-          ui.modal = null;
+          swap(s, { t: 'conv', id: await A.createChannel(members, val('chname')) });
         } catch (err) {
           if ((err as Error).message !== 'needs-hub') throw err;
-          ui.modal = { t: 'hubs', why: 'Nobody in this channel has a hub, so it can’t run yet. One of you needs one.' };
+          swap(s, { t: 'hubs', why: 'Nobody in this channel has a hub, so it can’t run yet. One of you needs one.' });
         }
       });
     case 'send': {
       e.preventDefault();
       const text = val('compose').trim();
-      if (!text || !ui.conv) return;
+      if (!text || s.t !== 'conv') return;
       (document.getElementById('compose') as HTMLTextAreaElement).value = '';
-      return guarded(async () => void (await A.send(ui.conv!, { t: 'text', text })));
+      return guarded(async () => void (await A.send(s.id, { t: 'text', text })));
     }
     case 'attach':
       document.getElementById('file')?.click();
       return;
-    case 'fetch':
+    case 'download':
       return guarded(async () => void (await A.blobUrl(d.conv!, unhex(d.hash!), d.mime!)));
     case 'rename':
       return guarded(async () => {
-        if (ui.modal?.t !== 'info') return;
-        const c = app.convs.get(ui.modal.conv)!;
+        if (s.t !== 'info') return;
+        const c = app.convs.get(s.conv)!;
         if (c.kind === 1) await A.renameContact(c.peer!, val('rename'));
         else await A.renameChannel(c.id, val('rename'));
         A.notify('Saved.');
       });
     case 'toggle-rr':
-      if (ui.modal?.t === 'info') await A.setReadReceipts(ui.modal.conv, (el as HTMLInputElement).checked);
+      if (s.t === 'info') await A.setReadReceipts(s.conv, (el as HTMLInputElement).checked);
       return;
     case 'leave':
       return guarded(async () => {
-        if (ui.modal?.t !== 'info') return;
-        await A.leaveChannel(ui.modal.conv);
-        ui.modal = null;
+        if (s.t !== 'info') return;
+        await A.leaveChannel(s.conv);
+        close(s);
       });
     case 'private':
       return guarded(async () => {
-        if (ui.modal?.t !== 'info') return;
-        await A.offerPrivateChat(ui.modal.conv, d.pool!);
+        if (s.t !== 'info') return;
+        await A.offerPrivateChat(s.conv, d.pool!);
         A.notify('Private chat offered.');
       });
+    case 'save-name':
+      return guarded(async () => {
+        await A.setDisplayName(val('dname'));
+        A.notify('Saved.');
+      });
+    case 'device-lock': {
+      const on = (el as HTMLInputElement).checked;
+      return guarded(async () => {
+        try {
+          await A.setDeviceLock(on);
+        } catch (err) {
+          if ((err as Error).message === 'no-prf') {
+            ui.lockAvailable = false;
+            throw new Error('This device’s unlock can’t protect saymore’s key, so the device lock isn’t available here.');
+          }
+          throw new Error(on ? 'The device lock wasn’t turned on.' : 'The device lock is still on.');
+        }
+      });
+    }
+    case 'fetch-weeks':
+      await A.setFetchSettings({ weeks: Number((el as HTMLSelectElement).value) as A.FetchSettings['weeks'] });
+      return;
+    case 'fetch-limit':
+      await A.setFetchSettings({ limit: (el as HTMLInputElement).checked });
+      return;
+    case 'recovery':
+      return push({ t: 'recovery', code: newRecoveryCode(), replacing: !!A.myState()?.recovery });
+    case 'confirm-recovery':
+      return guarded(async () => {
+        if (s.t !== 'recovery') return;
+        const norm = (x: string): string => x.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (norm(val('rconfirm')) !== norm(s.code)) throw new Error('That doesn’t match. Check what you wrote down.');
+        await A.confirmPresence();
+        await A.setRecovery(s.code);
+        if (s.next === 'link') swap(s, { t: 'sync', mode: 'link' });
+        else {
+          close(s);
+          A.notify('Recovery code saved.');
+        }
+      });
+    case 'link-device':
+      if (!A.myState()?.recovery) return push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' });
+      return push({ t: 'sync', mode: 'link' });
+    case 'sync':
+      return push({ t: 'sync', mode: 'sync' });
     case 'suspend':
       if (!confirm('Suspend this device? It stops working at once and is removed after 7 days unless it contests.')) return;
       return guarded(async () => void (await A.suspendKey(unhex(d.key!))));
     case 'contest':
       return guarded(async () => void (await A.contestSuspension()));
-    case 'link-device':
-      if (!A.myState()?.recovery) {
-        ui.modal = { t: 'recovery', code: newRecoveryCode(), next: 'link', replacing: false };
-        return render();
-      }
-      ui.modal = null;
-      openFetch('link');
-      return render();
-    case 'confirm-recovery':
-      return guarded(async () => {
-        if (ui.modal?.t !== 'recovery') return;
-        const norm = (s: string): string => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (norm(val('rconfirm')) !== norm(ui.modal.code)) throw new Error('That doesn’t match. Check what you wrote down.');
-        if (A.hasPin() && !(await A.checkPin(val('rpin')))) throw new Error('That PIN isn’t right.');
-        await A.setRecovery(ui.modal.code);
-        if (ui.modal.next === 'link') {
-          ui.modal = null;
-          openFetch('link');
-        } else {
-          ui.modal = { t: 'devices' };
-          A.notify('Recovery code saved.');
-        }
-      });
     case 'resolve':
       return guarded(async () => {
         const rm = [...document.querySelectorAll<HTMLInputElement>('input[name=rm]:checked')].map((x) => unhex(x.value));
         if (!rm.length) throw new Error('Choose at least one device.');
         await A.resolveDispute(val('rcode'), rm);
-        ui.modal = null;
+        close(s);
       });
     case 'approve':
       return guarded(() => A.approveProposal(d.h!));
@@ -756,9 +903,10 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
       if (!confirm('Remove this hub from your identity? Conversations it carried continue only through other hubs.')) return;
       return guarded(async () => void (await A.removeHub(unhex(d.key!))));
     case 'call':
-      return guarded(async () => void (await A.startCall(ui.conv!, d.video === '1')));
+      if (s.t === 'conv') return guarded(async () => void (await A.startCall(s.id, d.video === '1')));
+      return;
     case 'join-call':
-      ui.conv = d.conv!;
+      if (s.t !== 'conv' || s.id !== d.conv) ui.stack.push({ t: 'conv', id: d.conv! });
       return guarded(async () => void (await A.startCall(d.conv!, d.video === '1')));
     case 'dismiss-call':
       app.incomingCalls.delete(d.conv!);
@@ -779,21 +927,41 @@ async function afterUnlock(): Promise<void> {
 
 export async function start(): Promise<void> {
   A.subscribe(render);
-  document.addEventListener('saymore-recovery', () => {
-    ui.modal = { t: 'recovery', code: newRecoveryCode(), next: 'link', replacing: false };
+  void deviceLockAvailable().then((ok) => {
+    ui.lockAvailable = ok;
     render();
   });
+  document.addEventListener('saymore-recovery', () => {
+    if (top().t === 'sync') ui.stack.pop();
+    push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' });
+  });
   const r = root();
+  r.addEventListener('pointerdown', () => (pressed = true), true);
+  const release = (): void => {
+    if (!pressed) return;
+    pressed = false;
+    // After the click that this release produces.
+    setTimeout(() => {
+      if (deferred) {
+        deferred = false;
+        render();
+      }
+    }, 0);
+  };
+  window.addEventListener('pointerup', release, true);
+  window.addEventListener('pointercancel', release, true);
   r.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
-    if (!el || el.tagName === 'FORM' || (el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox')) return;
+    // Form controls act on change, not click: a re-render on click closes a select's list.
+    if (!el || el.tagName === 'FORM' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.getAttribute('type') === 'checkbox')) return;
     void act(el, e);
   });
   r.addEventListener('change', (e) => {
     const el = e.target as HTMLElement;
     if (el.id === 'file') {
       const f = (el as HTMLInputElement).files?.[0];
-      if (f && ui.conv) void guarded(() => A.sendFile(ui.conv!, f));
+      const s = top();
+      if (f && s.t === 'conv') void guarded(() => A.sendFile(s.id, f));
     } else if (el.dataset.action) void act(el, e);
   });
   r.addEventListener('submit', (e) => {
@@ -806,7 +974,7 @@ export async function start(): Promise<void> {
       e.preventDefault();
       t.closest('form')?.requestSubmit();
     } else if (t.id === 'pin' && e.key === 'Enter') {
-      (document.querySelector('[data-action=unlock-pin]') as HTMLElement | null)?.click();
+      (document.querySelector('[data-action=unlock]') as HTMLElement | null)?.click();
     }
   });
   render();

@@ -31,15 +31,24 @@ done
 uid=$(id -u "$USER_NAME" 2>/dev/null || true)
 gid=$(getent group "$USER_NAME" | cut -d: -f3)
 
-# Files with the hub account's user or group ID on local filesystems.
+# Where the hub account can have written. The service is sandboxed (ProtectSystem=strict,
+# ProtectHome, PrivateTmp, PrivateDevices): it writes only its state directory and private
+# temporary directories. The CLI commands run as the account outside the sandbox and can also
+# write to the world-writable directories. Searching only these keeps this fast; searching the
+# whole disk took very long on atomic systems (/sysroot/ostree) and big home directories.
+SEARCH="$DATA /tmp /var/tmp /dev/shm /run /var/lib /var/cache /var/log /var/spool /var/mail /etc /usr/local /var/usrlocal /opt"
+
+# Files with the hub account's user or group ID in those places.
 find_ids() {
 	[ -n "$uid$gid" ] || return 0
 	match="-uid ${uid:-none}"
 	[ -n "$uid" ] || match=
 	[ -n "$gid" ] && match="${match:+$match -o }-gid $gid"
-	# shellcheck disable=SC2086
-	find / \( -path /proc -o -path /sys -o -path /dev -o -fstype nfs -o -fstype nfs4 -o -fstype cifs -o -fstype fuse.sshfs \) -prune \
-		-o \( $match \) -print 2>/dev/null
+	for d in $SEARCH; do
+		[ -d "$d" ] || continue
+		# shellcheck disable=SC2086
+		find "$d" -xdev \( $match \) -print 2>/dev/null
+	done | sort -u
 }
 
 # Files of the hub's account anywhere on local filesystems (it should own nothing outside $DATA).
@@ -64,7 +73,7 @@ paths() {
 	return 0
 }
 
-echo "This removes the saymore hub from this machine."
+echo "This removes the saymore hub from this machine. Looking for its files…"
 if [ -x "$BIN" ] && [ -f "$DATA/hub.key" ]; then
 	runuser -u "$USER_NAME" -- env SAYMORE_HUB_DIR="$DATA" "$BIN" status 2>/dev/null | grep -E '^(hub key|owner pool|UDP port)' | sed 's/^/  /'
 	echo "  If the owner pool above is yours, remove this hub in the app first (Settings → Hubs)."
@@ -76,7 +85,9 @@ extra=$(owned)
 [ -n "$extra" ] && echo "$extra" | sed 's/^/  (owned by the hub account) /'
 [ -n "$uid$gid" ] && echo "  the system account and group $USER_NAME"
 echo "  the router's port mapping for the hub, if the router answers"
+[ -s "$DATA/firewall" ] && echo "  the firewall rules the installer added: $(awk '{print $1, $2, $3 "/udp"}' "$DATA/firewall" | tr '\n' ';')"
 echo
+FIREWALL=$(cat "$DATA/firewall" 2>/dev/null || true)
 if [ "$yes" != yes ]; then
 	printf 'The hub key and stored conversations cannot be recovered. Type "delete" to go on: '
 	read -r answer || answer=
@@ -93,6 +104,17 @@ done
 if [ -x "$BIN" ] && [ -f "$DATA/hub.key" ] && [ -n "$uid" ]; then
 	step "deleting the router's port mapping"
 	timeout 60 runuser -u "$USER_NAME" -- env SAYMORE_HUB_DIR="$DATA" "$BIN" unmap 2>&1 | sed 's/^/  /' || true
+fi
+
+if [ -n "$FIREWALL" ]; then
+	step "closing the hub's port in the firewall"
+	echo "$FIREWALL" | while read -r tool zone port; do
+		case "$tool" in
+		firewalld) firewall-cmd --permanent --zone="$zone" --remove-port="$port/udp" >/dev/null 2>&1 || true ;;
+		ufw) ufw delete allow "$port/udp" >/dev/null 2>&1 || true ;;
+		esac
+	done
+	command -v firewall-cmd >/dev/null && firewall-cmd --reload >/dev/null 2>&1 || true
 fi
 
 if [ -n "$uid" ]; then
@@ -129,6 +151,12 @@ left=$(
 	find_ids
 	for u in $UNITS; do
 		systemctl cat "$u" >/dev/null 2>&1 && echo "systemd still knows $u"
+	done
+	echo "$FIREWALL" | while read -r tool zone port; do
+		case "$tool" in
+		firewalld) firewall-cmd --permanent --zone="$zone" --query-port="$port/udp" >/dev/null 2>&1 && echo "firewalld zone $zone still allows UDP $port" ;;
+		ufw) ufw status 2>/dev/null | grep -q "^$port/udp" && echo "ufw still allows UDP $port" ;;
+		esac
 	done
 	true
 )

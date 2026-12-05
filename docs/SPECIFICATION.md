@@ -163,7 +163,7 @@ body = str("saymore-fetch/1") str(meta JSON) bytes(pool log) count bytes(log)* c
        count (bytes(hash) str(mime) bytes(data))* bytes(admit seed, or empty)
 ```
 
-`meta` holds the sender's pool and key, the recent window (`since`), whether older messages or
+`meta` holds the sender's pool and key, its devices' friendly names, the recent window (`since`), whether older messages or
 attachments were left out, the display name, contacts, conversation records, each message's
 status, proposals awaiting signatures, a WebRTC offer or answer, and (on a second fetch) what the
 sender fetched before. A receiver takes a payload only from an active device of its own pool,

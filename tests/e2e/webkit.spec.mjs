@@ -3,6 +3,7 @@
 // Runs where WebKit can (the Playwright container in CI); iOS Safari itself needs a device.
 import { test, expect, chromium, webkit } from '@playwright/test';
 import { serveDist, startHub } from './harness.mjs';
+import { accept, createIdentity, invite, openConv, paste, sendText } from './steps.mjs';
 
 let site, hub, browsers = [];
 test.beforeAll(async () => {
@@ -20,37 +21,23 @@ async function user(bt, url) {
   browsers.push(b);
   const page = await (await b.newContext()).newPage();
   page.on('pageerror', (e) => console.log('page error:', e.message));
-  await page.goto(url);
-  await page.click('[data-step=create]');
-  await page.fill('#pin1', '123456');
-  await page.fill('#pin2', '123456');
-  await page.click('[data-action=create-setup]');
+  await createIdentity(page, url);
   return page;
 }
 
 test('WebKit joins and talks', async () => {
   test.skip(!(await webkit.launch().then((b) => (b.close(), true)).catch(() => false)), 'WebKit not runnable here');
   const alice = await user(chromium, site.url);
-  await expect(alice.locator('.side')).toBeVisible();
-  await alice.click('[data-m=paste]');
-  await alice.fill('#pasted', hub.pair());
-  await alice.click('[data-action=use-pasted]');
+  await paste(alice, hub.pair());
   await alice.click('[data-action=pair]');
   await expect.poll(() => hub.status()).toContain('owner pool');
-  await alice.click('[data-m=invite]');
-  await alice.fill('#note', 'Wes');
-  await alice.click('[data-action=make-invite]');
-  const link = await alice.locator('#invlink').inputValue();
-  await alice.click('[data-action=close-modal]');
+  const link = await invite(alice, 'Wes');
   const wes = await user(webkit, link);
-  await wes.fill('#cname', 'Alice');
-  await wes.click('[data-action=accept-invite]');
-  await wes.locator('.conv-item', { hasText: 'Alice' }).click();
-  await wes.fill('#compose', 'hello from webkit');
-  await wes.press('#compose', 'Enter');
-  await alice.locator('.conv-item', { hasText: 'Wes' }).click();
+  await accept(wes, 'Alice');
+  await openConv(wes, 'Alice');
+  await sendText(wes, 'hello from webkit');
+  await openConv(alice, 'Wes');
   await expect(alice.locator('.msg', { hasText: 'hello from webkit' })).toBeVisible();
-  await alice.fill('#compose', 'hello back');
-  await alice.press('#compose', 'Enter');
+  await sendText(alice, 'hello back');
   await expect(wes.locator('.msg', { hasText: 'hello back' })).toBeVisible();
 });

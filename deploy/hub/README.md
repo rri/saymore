@@ -19,8 +19,10 @@ Open the printed link in saymore on one of your devices (Paste a link) and appro
 
 ## Reachability
 
-The hub listens on one UDP port, chosen at `init` and kept across restarts. At home it asks the
-router to forward that port (PCP, NAT-PMP or UPnP-IGD). If that fails, forward the UDP port shown
+The hub listens on one UDP port, chosen at `init` and kept across restarts. The installer opens
+that port in the firewall (firewalld's default and active zones, or ufw) and records what it
+opened, so the uninstaller can close it again. At home the hub also asks the router to forward the
+port (PCP, NAT-PMP or UPnP-IGD). If that fails, forward the UDP port shown
 by `saymore-hub status` to this machine. On a server with a public address nothing is needed. If the
 port ever becomes unavailable, `saymore-hub init --new` creates a new hub (pair it again).
 
@@ -50,13 +52,16 @@ matches the release manifest signed by the saymore release key built into the bi
 2. On the hub machine: `sudo saymore-hub-uninstall` (or `sudo ./uninstall.sh` from the release).
 
 It lists everything it will delete and asks you to type `delete` (`--yes` skips the question).
-Then it stops the services, asks the router to delete the port mapping, and removes:
+Then it stops the services, asks the router to delete the port mapping, closes the firewall port
+the installer opened, and removes:
 
 - the binary (`/usr/local/bin/saymore-hub`, and the updater's `.prev`/`.new` copies);
 - the data in `/var/lib/saymore-hub`: the hub key, conversations and attachments (not recoverable);
 - the services and timer, their enable links and any overrides (`systemctl edit`), and the timer's
   stamp;
-- any other file owned by the `saymore-hub` account, then the account and its group;
+- any other file owned by the `saymore-hub` account, then the account and its group. It looks only
+  where the account can write (the service is sandboxed to its state and private temporary
+  directories; the CLI can also write to the world-writable ones), which takes seconds;
 - itself.
 
 Finally it checks that none of this is left: it exits 0 only then, and otherwise lists what is

@@ -9,6 +9,7 @@ import { test, expect, chromium } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveDist, startHub, tempDir } from './harness.mjs';
+import { accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
 
 const SIDE = 360;
 let site, hub, dir, browsers = [];
@@ -40,7 +41,7 @@ async function user(name) {
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${cam}`, '--disable-features=WebRtcHideLocalIpsWithMdns'],
   });
   browsers.push(b);
-  const page = await (await b.newContext({ viewport: { width: 1000, height: 860 } })).newPage();
+  const page = await (await b.newContext({ viewport: { width: 420, height: 860 } })).newPage();
   page.on('pageerror', (e) => console.log(`[${name}] page error:`, e.message));
   return { page, cam };
 }
@@ -48,9 +49,10 @@ async function user(name) {
 /// Copies the animated code on `page` into `cam`: about two passes of its frame stream, each
 /// frame held for three camera frames.
 async function film(page, cam) {
-  await expect(page.locator('#fx-code')).toBeVisible();
+  await expect(page.locator('canvas.code')).toBeVisible();
+  await page.waitForTimeout(500);
   const frames = await page.evaluate(async (side) => {
-    const src = document.getElementById('fx-code');
+    const src = document.querySelector('canvas.code');
     const c = document.createElement('canvas');
     c.width = side;
     c.height = side;
@@ -78,79 +80,53 @@ async function film(page, cam) {
   writeY4m(cam, frames.flatMap((f) => [f, f, f]));
 }
 
-async function setUp(page, name, how) {
-  await page.goto(site.url);
-  await page.click(`[data-step=${how}]`);
-  await page.fill('#dname', name);
-  await page.click(`[data-action=${how}-setup]`);
-}
-
-async function openConv(page, title) {
-  await page.locator('.conv-item').filter({ has: page.locator('.ci-title', { hasText: new RegExp(`^${title}$`) }) }).click();
-}
-
-async function sendText(page, text) {
-  await page.fill('#compose', text);
-  await page.press('#compose', 'Enter');
-}
-
 test('link a device by camera, fetch back, connect directly, suspend', async () => {
   test.setTimeout(420_000);
   // Bob has a hub; Alice has none, and accepts Bob's invite.
   const { page: bob } = await user('bob');
-  await setUp(bob, 'Bob', 'create');
-  await bob.click('[data-m=paste]');
-  await bob.fill('#pasted', hub.pair());
-  await bob.click('[data-action=use-pasted]');
+  await createIdentity(bob, site.url, 'Bob');
+  await paste(bob, hub.pair());
   await bob.click('[data-action=pair]');
   await expect.poll(() => hub.status()).toContain('owner pool');
-  await bob.click('.side [data-m=invite]');
-  await bob.fill('#note', 'Alice');
-  await bob.click('[data-action=make-invite]');
-  const link = await bob.locator('#invlink').inputValue();
-  await bob.click('[data-action=close-modal]');
+  const link = await invite(bob, 'Alice');
 
   const { page: alice, cam: aliceCam } = await user('alice');
-  await alice.goto(link);
-  await alice.click('[data-step=create]');
-  await alice.fill('#dname', 'Alice');
-  await alice.click('[data-action=create-setup]');
-  await alice.fill('#cname', 'Bob');
-  await alice.click('[data-action=accept-invite]');
+  await createIdentity(alice, link, 'Alice');
+  await accept(alice, 'Bob');
   await openConv(alice, 'Bob');
   await sendText(alice, 'before the second device');
   await expect(bob.locator('.conv-item', { hasText: 'Alice' })).toBeVisible();
 
   // Alice links a second device: a recovery code first (D14), then the link code.
-  await alice.click('.side [data-m=settings]');
-  await alice.click('.modal [data-m=devices]');
+  await settings(alice, 'devices');
   await alice.click('[data-action=link-device]');
   const code = (await alice.locator('.code').textContent()).trim();
   await alice.fill('#rconfirm', code);
   await alice.click('[data-action=confirm-recovery]');
-  await expect(alice.locator('.fx h2')).toHaveText('Link a new device');
+  await expect(alice.locator('h1')).toHaveText('Link a new device');
 
+  // The new device asks nothing: it goes straight to its camera (step 1).
   const { page: alice2, cam: alice2Cam } = await user('alice2');
   await film(alice, alice2Cam);
-  await setUp(alice2, 'Alice', 'join');
-  await expect(alice2.locator('.fx h2')).toHaveText('Fetched', { timeout: 60_000 });
-  const row = (page, item) => page.locator('.results tr', { hasText: item });
-  for (const item of ['Identity', 'Contacts', 'Recent conversations']) await expect(row(alice2, item).locator('td').first()).toContainText('✓');
-
-  // The new device fetches back to the old one; that completes a direct connection, over which
-  // both fetch everything.
-  await alice2.click('[data-fx=show]');
+  await alice2.goto(site.url);
+  await alice2.click('[data-action=join]');
+  const outcome = (page, item) => page.locator(`.results li[data-item=${item}]`);
+  await expect(outcome(alice2, 'identity')).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
+  for (const item of ['contacts', 'recent']) await expect(outcome(alice2, item)).toHaveAttribute('data-outcome', 'ok');
+  // Step 2: the new device now shows its own code; the old one flips to its camera.
+  await expect(alice2.locator('.steps li.now')).toContainText('Flip both cards');
   await film(alice2, aliceCam);
-  await alice.click('[data-fx=scan]');
-  await expect(alice.locator('.fx h2')).toHaveText('Fetched', { timeout: 60_000 });
+  await alice.click('[data-sx=flip]');
+  // Both have fetched; the direct connection carries the rest, both ways.
   for (const page of [alice, alice2]) {
-    for (const item of ['Identity', 'Contacts', 'Recent conversations', 'Older conversations', 'Attachments']) {
-      await expect(row(page, item).locator('td').nth(0)).toContainText('✓', { timeout: 60_000 });
-      await expect(row(page, item).locator('td').nth(1)).toContainText('✓');
-    }
+    await expect(page.locator('.steps li.now')).toHaveText('Done', { timeout: 60_000 });
+    for (const item of ['identity', 'contacts', 'recent', 'older', 'attachments']) await expect(outcome(page, item)).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
   }
-  await alice.click('[data-fx=close]');
-  await alice2.click('[data-fx=close]');
+  await alice.click('[data-sx=done]');
+  await alice2.click('[data-sx=done]');
+  // The new device took the display name from the old one.
+  await settings(alice2, 'profile');
+  await expect(alice2.locator('#dname')).toHaveValue('Alice');
 
   // The new device has the conversation, and Bob's hub serves it.
   await openConv(alice2, 'Bob');
@@ -158,12 +134,13 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await sendText(alice2, 'from the second device');
   await openConv(bob, 'Alice');
   await expect(bob.locator('.msg', { hasText: 'from the second device' })).toBeVisible({ timeout: 60_000 });
+  await openConv(alice, 'Bob');
   await expect(alice.locator('.msg', { hasText: 'from the second device' })).toBeVisible({ timeout: 60_000 });
 
-  // Both devices are listed; Alice suspends the second one, and Bob's hub stops serving it.
-  await alice.click('.side [data-m=settings]');
-  await alice.click('.modal [data-m=devices]');
-  await expect(alice.locator('.modal .members li')).toHaveCount(2);
+  // Both devices are listed by name; Alice suspends the second one, and Bob's hub stops serving it.
+  await settings(alice, 'devices');
+  await expect(alice.locator('.bullets li')).toHaveCount(2);
+  await expect(alice.locator('.bullets li', { hasText: 'this device' })).toContainText('Chrome on Linux');
   alice.once('dialog', (d) => d.accept());
   await alice.locator('[data-action=suspend]').click();
   await expect(alice2.locator('.banner.danger')).toContainText('suspended', { timeout: 60_000 });

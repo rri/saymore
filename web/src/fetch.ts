@@ -22,12 +22,15 @@ import { type Bytes, Reader, Role, concat, decodeMessage, decodeOp, eq, encodeOp
 export const TAG_FETCH = 'saymore/fetch/1';
 const MAGIC = 'saymore-fetch/1';
 
+/// Per item: fetched, failed, or skipped (left for a hub or the direct connection, as the sync
+/// preferences say).
+export type Outcome = 'ok' | 'failed' | 'skipped';
 export interface Results {
-  identity: boolean;
-  contacts: boolean;
-  recent: boolean;
-  older: boolean;
-  attachments: boolean;
+  identity: Outcome;
+  contacts: Outcome;
+  recent: Outcome;
+  older: Outcome;
+  attachments: Outcome;
 }
 export const RESULT_ITEMS: [keyof Results, string][] = [
   ['identity', 'Identity'],
@@ -48,6 +51,7 @@ interface Meta {
   /// Attachments the included messages refer to that aren't included.
   missing: number;
   profile: A.Profile;
+  devices: Record<string, string>;
   contacts: A.Contact[];
   convs: Omit<A.Conv, 'cursors' | 'unread'>[];
   msgMeta: [A.Msg['status'], 0 | 1][];
@@ -151,7 +155,7 @@ const WEEK = 7 * 24 * 3600 * 1000;
 export async function build(opts: { full: boolean; seed?: Bytes; offer?: string; answer?: string; results?: Results }): Promise<Payload> {
   const weeks = app.fetchSettings.weeks;
   const since = opts.full || weeks === 0 ? 0 : Date.now() - weeks * WEEK;
-  const withBlobs = opts.full || app.fetchSettings.attachments;
+  const withBlobs = opts.full || !app.fetchSettings.limit;
   const msgs: Bytes[] = [];
   const msgMeta: Meta['msgMeta'] = [];
   const blobs: Payload['blobs'] = [];
@@ -183,6 +187,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
     older,
     missing,
     profile: app.profile,
+    devices: app.deviceNames,
     contacts: [...app.contacts.values()],
     convs: [...app.convs.values()].map(({ cursors: _c, unread: _u, ...rest }) => rest),
     msgMeta,
@@ -257,6 +262,7 @@ export async function apply(p: Payload): Promise<Results> {
     if (hex(blake3(b.data)) === hex(b.hash)) await db.put('blobs', hex(b.hash), new Blob([b.data as Uint8Array<ArrayBuffer>], { type: b.mime }));
   }
   if (m.profile && typeof m.profile.name === 'string' && m.profile.ts > app.profile.ts) await A.setDisplayName(m.profile.name);
+  if (m.devices && typeof m.devices === 'object') await A.addDeviceNames(m.devices);
   for (const h of m.proposals ?? []) {
     try {
       await A.takeProposal(decodeOp(unhex(h)));
@@ -266,7 +272,7 @@ export async function apply(p: Payload): Promise<Results> {
   }
   A.connectHubs();
   A.changed();
-  return { identity: true, contacts: true, recent: true, older: !m.older || m.since === 0, attachments: m.missing === 0 };
+  return { identity: 'ok', contacts: 'ok', recent: 'ok', older: !m.older || m.since === 0 ? 'ok' : 'skipped', attachments: m.missing === 0 ? 'ok' : 'skipped' };
 }
 
 // ---- the direct connection --------------------------------------------------------------------
@@ -399,7 +405,7 @@ export class Direct {
     try {
       this.mine = await apply(await open(concat(...this.incoming)));
     } catch {
-      this.mine = { identity: false, contacts: false, recent: false, older: false, attachments: false };
+      this.mine = { identity: 'failed', contacts: 'failed', recent: 'failed', older: 'failed', attachments: 'failed' };
     }
     this.incoming = [];
     this.dc?.send(JSON.stringify({ t: 'results', results: this.mine }));

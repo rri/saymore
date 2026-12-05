@@ -4,6 +4,7 @@
 // of their own. Linking devices by camera and suspension are in fetch.spec.mjs.
 import { test, expect, chromium, firefox } from '@playwright/test';
 import { serveDist, startHub } from './harness.mjs';
+import { accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
 
 const MEDIA_ARGS = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
 let site, hub, browsers = [];
@@ -29,68 +30,32 @@ async function newUser(kind = 'chromium') {
   return page;
 }
 
-async function createIdentity(page, url = site.url) {
-  await page.goto(url);
-  await page.click('[data-step=create]');
-  await page.fill('#pin1', '123456');
-  await page.fill('#pin2', '123456');
-  await page.click('[data-action=create-setup]');
-  await expect(page.locator('.side')).toBeVisible();
-}
-
-async function paste(page, link) {
-  await page.click('[data-m=paste]');
-  await page.fill('#pasted', link);
-  await page.click('[data-action=use-pasted]');
-}
-
-async function invite(page, note) {
-  await page.click('[data-m=invite]');
-  await page.fill('#note', note);
-  await page.click('[data-action=make-invite]');
-  const link = await page.locator('#invlink').inputValue();
-  await page.click('[data-action=close-modal]');
-  return link;
-}
-
-async function openConv(page, title) {
-  await page.locator('.conv-item').filter({ has: page.locator('.ci-title', { hasText: new RegExp(`^${title}$`) }) }).click();
-}
-
-async function sendText(page, text) {
-  await page.fill('#compose', text);
-  await page.press('#compose', 'Enter');
-}
-
 test('the whole flow', async () => {
   // Alice sets up and pairs her hub.
   const alice = await newUser('chromium');
-  await createIdentity(alice);
+  await createIdentity(alice, site.url);
   await paste(alice, hub.pair());
-  await expect(alice.locator('.modal')).toContainText('Add this hub?');
+  await expect(alice.locator('h1')).toContainText('Add this hub?');
   await alice.click('[data-action=pair]');
   await expect.poll(() => hub.status()).toContain('owner pool');
-  await alice.click('.side [data-m=settings]');
-  await alice.click('.modal [data-m=hubs]');
-  await expect(alice.locator('.modal')).toContainText('online');
-  await alice.click('[data-action=close-modal]');
+  await settings(alice, 'hubs');
+  await expect(alice.locator('.hub')).toContainText('online');
+  await home(alice);
 
   // Alice invites Bob, who uses Firefox.
   const link = await invite(alice, 'Bob');
   expect(link).toContain('#i=');
   const bob = await newUser('firefox');
   await createIdentity(bob, link);
-  await expect(bob.locator('.modal')).toContainText('You’ve been invited');
-  await bob.fill('#cname', 'Alice');
-  await bob.click('[data-action=accept-invite]');
+  await expect(bob.locator('h1')).toContainText('You’ve been invited');
+  await accept(bob, 'Alice');
   await expect(bob.locator('.conv-item', { hasText: 'Alice' })).toBeVisible();
   await expect(alice.locator('.conv-item', { hasText: 'Bob' })).toBeVisible();
 
   // A second use of the same invite is refused (D9).
   const eve = await newUser('chromium');
   await createIdentity(eve, link);
-  await eve.fill('#cname', 'Alice');
-  await eve.click('[data-action=accept-invite]');
+  await accept(eve, 'Alice');
   await expect(eve.locator('.toast.error', { hasText: 'already used' })).toBeVisible();
 
   // Messages, delivery receipts.
@@ -111,15 +76,16 @@ test('the whole flow', async () => {
   const carol = await newUser('chromium');
   const link2 = await invite(alice, 'Carol');
   await createIdentity(carol, link2);
-  await carol.fill('#cname', 'Alice');
-  await carol.click('[data-action=accept-invite]');
+  await accept(carol, 'Alice');
   await expect(alice.locator('.conv-item', { hasText: 'Carol' })).toBeVisible();
-  await alice.click('[data-m=channel]');
+  await home(alice);
+  await alice.click('[data-go=channel]');
   for (const n of ['Bob', 'Carol']) await alice.locator('label.check', { hasText: n }).locator('input').check();
   await alice.fill('#chname', 'Plans');
   await alice.click('[data-action=make-channel]');
   await sendText(alice, 'welcome to the channel');
   // Channel names are local: Bob sees Alice and an unnamed member (Carol isn't his contact).
+  await home(bob);
   const bobChannel = bob.locator('.conv-item', { hasText: 'Member' });
   await expect(bobChannel).toBeVisible();
   await bobChannel.click();
@@ -156,14 +122,13 @@ test('the whole flow', async () => {
 
   // Dave has no hub. His invite asks Alice to reply with hers (§9.2).
   const dave = await newUser('chromium');
-  await createIdentity(dave);
+  await createIdentity(dave, site.url);
   const daveLink = await invite(dave, 'Alice');
   await paste(alice, daveLink);
-  await alice.fill('#cname', 'Dave');
-  await alice.click('[data-action=accept-invite]');
-  await expect(alice.locator('.modal')).toContainText('Send this reply back');
-  const reply = await alice.locator('.modal textarea').inputValue();
-  await alice.click('[data-action=close-modal]');
+  await accept(alice, 'Dave');
+  await expect(alice.locator('h1')).toContainText('Send this reply back');
+  const reply = await alice.locator('textarea[readonly]').inputValue();
+  await home(alice);
   await paste(dave, reply);
   await expect(dave.locator('.conv-item', { hasText: 'Alice' })).toBeVisible();
   await openConv(dave, 'Alice');

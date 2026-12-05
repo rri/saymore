@@ -32,10 +32,11 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
 - **The hub rule (D1):** devices connect only to hubs of participant pools; hubs serve only their
   own pool's conversations to their participants. A pool's own devices may also exchange data
   directly, by camera or a local WebRTC connection, with no third party.
-- **Device keys:** non-extractable WebCrypto keys, stored wrapped. With a PIN (D37), the wrapping
-  key comes from PBKDF2-SHA256 with 600,000 rounds, and a stolen, locked device can't sign.
-  Without a PIN, the wrapping key is stored beside the key, so anyone who can use the browser
-  profile can use the identity: the PIN is the user's choice.
+- **Device keys:** non-extractable WebCrypto keys, stored wrapped. With the device lock on (D37),
+  the wrapping key comes from the device's own unlock through a passkey's PRF extension, and a
+  stolen, locked device can't sign. Without it, the wrapping key is stored beside the key, so
+  anyone who can use the browser profile can use the identity. The lock is offered only where
+  the device's unlock supports PRF.
 - **Fetching by camera (D32, D33):** an animated code is readable by any camera that sees the
   screen, so whoever films it gets what it carries (identity, contacts, recent conversations).
   A link code's admit key lets one device join within 15 minutes; someone who captures it first

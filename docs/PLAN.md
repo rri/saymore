@@ -76,7 +76,7 @@ The components:
 Unchanged in substance from the prototype. The details now live in the Rust core, which is shared by the WASM build and the hub.
 - **Pool ID** = BLAKE3(genesis key). Manifests are epoch-numbered and quorum-signed. Quorum is `min(floor(N/2)+1, 3)` over **voting keys that are not suspended**. Proof of possession is required for added keys. Fork choice: the most active key wins. Retired keys get a 1-hour grace window, then are forgotten.
 - **Keys never expire (D13).** Lost or stolen devices are handled by three mechanisms instead:
-  - **App lock (optional, D37).** With a PIN, a device's signing key can only be used after unlocking with it (PBKDF2 unwraps the key), so a stolen device is inert. Without one, the key is wrapped with a random key kept in the browser's storage. Either way the key is non-extractable once unwrapped.
+  - **Device lock (optional, per device, D37).** With it on, a device's signing key is wrapped under a secret from the device's own unlock (a passkey's PRF output), so a stolen device is inert. Without it, the key is wrapped with a random key kept in the browser's storage. Either way the key is non-extractable once unwrapped.
   - **Suspend from any one device.** Any unlocked device of the pool can, on its own, sign a suspension of another key. It takes effect at once: hubs stop serving that key, and it stops counting toward quorum, so a two-device pool can still act. After a **7-day contest window** the suspension becomes a removal. If the suspended key signs an objection within the window, the pool is **in dispute**: neither side's suspensions take effect until the **recovery key** signs a resolution.
   - **Remote wipe.** A suspended or removed device that connects to any of the pool's hubs receives a signed order to erase its local data.
 - **Hub records.** A hub key also carries a signed **hub record**: its addresses (IPv4, IPv6, LAN), sticky UDP port and DTLS certificate fingerprint. Every participant checks hubs against it (§6.5). Hub keys are **restricted** (D5): they serve conversations and update their own hub record, but never vote and are not counted in quorum. Any device can suspend a hub, and quorum removes it.
@@ -215,7 +215,8 @@ For the conversations its pool is in, a hub:
   1. The showing device displays an animated QR code (fountain-coded, D35) carrying: the identity's log, contacts (with their logs, so their hubs are known), display name and names, conversations from the recent window (1, 2 or 4 weeks, or everything; default 2 weeks), optionally their attachments (default off), and a WebRTC offer.
   2. The fetching device reads it with its camera (the back camera on a phone) and takes in what it got.
   3. Optionally, the other device then fetches the same way in the other direction. That second fetch also carries the answer to the offer, so the two devices then try a **direct connection** (WebRTC on the local network, no third party) and fetch everything else both ways: older conversations and all attachments.
-  4. The result shows, for each device, a tick or a cross against Identity, Contacts, Recent conversations, Older conversations and Attachments.
+  4. The result shows, on the device that fetched, Identity, Contacts, Recent conversations, Older conversations and Attachments, each fetched (✓), failed (✗), or skipped (–) because the sync preferences leave it for a hub or the direct connection.
+- **On screen** it is one guided process on both devices, around a card: its front shows this device's animated code, its back is this device's camera. Step 1: one device shows its code and the other scans it. Step 2: both flip their cards and it goes the other way (the device that just fetched flips by itself). Step 3: done. A new device that chose "I already use saymore on another device" asks nothing and starts at its camera; its display name and everything else arrive with the code.
 - **Linking a new device is a single fetch.** The existing device adds a one-time *admit* key to the identity (quorum-signed, expiring) and puts its private half in the code. The new device signs a *join* with it and its own new key, and adds itself. A join doesn't depend on the log's head, so when two copies of the log meet, whoever has both moves the join onto the preferred one (`pool::merge`). Until the new device's join reaches the old device or a hub, contacts' hubs learn of the new device from the new device itself.
 - A device may stay one-sided for good: it then works with what it fetched, and fetches again when the user wants.
 
@@ -263,6 +264,14 @@ From the first round of feedback on the running app:
 6. **Exact, plain data.** ISO dates (`2026-12-04`), the full identity hash, state as a bold value ("Recovery code: **not set**").
 7. **Optional where it's safe.** A PIN is optional; settings have defaults and live in Settings.
 8. **Identity first.** The brand (icon and wordmark) opens the app; who you are (picture, full hash, display name) opens Settings.
+
+From the second round:
+
+9. **One screen at a time, phone-sized.** A single column, even on a wide screen. Every screen has a bar (Back, title, actions), a body and a footer of large buttons (48 px touch targets).
+10. **Navigation never surprises.** Back returns to the screen above, never further; finishing a task closes only that task's screen; a sub-setting never throws you out of Settings. Settings are grouped by topic: Profile, Security, Devices, Sync preferences, Hubs.
+11. **Guide multi-device tasks step by step,** showing where you are on both devices (the sync card: front, this device's code; back, its camera).
+12. **Spacing from one scale.** Every space and size comes from a 4 px grid, one touch size, two radii and one column width (`web/src/styles.css`); identifiers are shown so the first and last four characters stand out.
+13. **Status icons mean one thing each:** fetched (✓), failed (✗), skipped by your preferences (–).
 
 ## 11. Distribution and code trust
 
@@ -352,7 +361,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D34 | QR decoder for the camera | Own, in the Rust WASM core | **decided: own, no dependencies** |
 | D35 | Fountain code for animated QR codes | Own LT code | **decided: own LT code. Implemented differently, for review:** a systematic random linear fountain code (one pass of plain blocks, then repair frames that each XOR a random half of the blocks, solved by Gaussian elimination). In tests, LT's sparse frames wasted about 26% of frames after a missed-frame first pass; this wastes under 5% |
 | D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Settings, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
-| D37 | App lock | Passkey or PIN | **decided: optional PIN only.** Passkeys removed. The PIN can be set, changed or removed in Settings |
+| D37 | App lock | Passkey or PIN | **decided: optional PIN only (round 1); revised in round 2: no PIN at all.** Each device may turn on its own device lock (Face ID, fingerprint, screen lock) through a passkey with the PRF extension, which encrypts the key. The switch is per device and shown only where the device has a built-in unlock that supports PRF; it's off by default. Older PIN-locked devices are converted at their next unlock |
+| D38 | Hub firewall | Open the port or print the command | **decided: the installer opens the hub's UDP port** in firewalld (default and active zones) or ufw, records what it opened, and the uninstaller closes exactly that |
 
 ## 16. Implementation status (2026-12-04)
 

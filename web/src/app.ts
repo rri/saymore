@@ -10,7 +10,7 @@ import { blake3, checkInvite, checkMessage, checkReply, checkRoster, compare, dm
 import * as db from './db.ts';
 import * as F from './frames.ts';
 import { type ConnState, HubConn, type Me } from './hubconn.ts';
-import { type StoredKey, changePin as rewrapKey, createKey, importSeed, random, recoveryKey, signWith, unlock } from './keys.ts';
+import { type StoredKey, createKey, importSeed, random, recoveryKey, relock, signWith, unlock } from './keys.ts';
 import {
   type Bytes,
   type Content,
@@ -77,11 +77,12 @@ export interface Profile {
   name: string;
   ts: number;
 }
-/// What fetching from this device sends by camera (D32).
+/// Sync preferences: what this device sends by camera (D32).
 export interface FetchSettings {
   /// Recent conversations: weeks back, or 0 for everything.
   weeks: 0 | 1 | 2 | 4;
-  attachments: boolean;
+  /// Leave attachments out of camera syncs (the direct connection still carries them).
+  limit: boolean;
 }
 export interface Contact {
   pool: string;
@@ -130,7 +131,9 @@ export const app = {
   storageError: '' as string,
   identity: null as Identity | null,
   profile: { name: '', ts: 0 } as Profile,
-  fetchSettings: { weeks: 2, attachments: false } as FetchSettings,
+  fetchSettings: { weeks: 2, limit: true } as FetchSettings,
+  /// Friendly names of this identity's devices ("Safari on iOS"), by public key (hex).
+  deviceNames: {} as Record<string, string>,
   /// Pool changes still waiting for other devices' signatures, offered when they fetch.
   outgoing: [] as Op[],
   key: null as CryptoKey | null,
@@ -215,7 +218,9 @@ export async function load(): Promise<void> {
   }
   app.identity = (await db.get<Identity>('kv', 'identity')) ?? null;
   app.profile = (await db.get<Profile>('kv', 'profile')) ?? app.profile;
-  app.fetchSettings = { ...app.fetchSettings, ...((await db.get<FetchSettings>('kv', 'fetch-settings')) ?? {}) };
+  const fs = await db.get<Partial<FetchSettings>>('kv', 'fetch-settings');
+  app.fetchSettings = { weeks: fs?.weeks ?? 2, limit: fs?.limit ?? true };
+  app.deviceNames = (await db.get<Record<string, string>>('kv', 'device-names')) ?? {};
   app.issued = (await db.get<Issued[]>('kv', 'issued')) ?? [];
   for (const k of await db.keys('pools')) {
     const log = await db.get<Bytes>('pools', k);
@@ -238,38 +243,61 @@ export async function load(): Promise<void> {
 
 export const isLocked = (): boolean => !!app.identity && !app.key;
 
-export const hasPin = (): boolean => app.identity?.stored.lock === 'pin';
+export const lockKind = (): StoredKey['lock'] => app.identity?.stored.lock ?? 'none';
 
-export async function unlockApp(pin = ''): Promise<void> {
-  app.key = await unlock(app.identity!.stored, pin);
+/// Opens this device's key: asks for the device's own unlock when the device lock is on. An
+/// older device locked with a PIN gives its PIN once and is then converted to no lock.
+export async function unlockApp(pin?: string): Promise<void> {
+  const id = app.identity!;
+  app.key = await unlock(id.stored, pin);
+  if (id.stored.lock === 'pin') {
+    app.identity = { ...id, stored: await relock(id.stored, 'none', pin) };
+    await db.put('kv', 'identity', app.identity);
+  }
   changed();
   void db.requestPersistence();
   checkOwnStatus();
   connectHubs();
 }
 
-/// Checks a PIN without changing anything (for confirming sensitive actions).
-export async function checkPin(pin: string): Promise<boolean> {
-  try {
-    await unlock(app.identity!.stored, pin);
-    return true;
-  } catch {
-    return false;
+/// Turns the device lock on (setting it up with the device's unlock) or off (D37).
+export async function setDeviceLock(on: boolean): Promise<void> {
+  const id = app.identity!;
+  app.identity = { ...id, stored: await relock(id.stored, on ? 'device' : 'none') };
+  await db.put('kv', 'identity', app.identity);
+  changed();
+}
+
+/// Asks for the device's unlock, if the device lock is on, before a sensitive change.
+export async function confirmPresence(): Promise<void> {
+  if (lockKind() === 'device') await unlock(app.identity!.stored);
+}
+
+/// This browser and system in words: "Safari on iOS", "Firefox on Linux".
+export function thisDeviceName(): string {
+  const ua = navigator.userAgent;
+  const os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iOS' : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'ChromeOS' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'an unknown system';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /OPR\//.test(ua) ? 'Opera' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'A browser';
+  return `${browser} on ${os}`;
+}
+
+/// Records device names learned from another device (through a hub or a fetch).
+export async function addDeviceNames(names: Record<string, string>): Promise<void> {
+  let changedAny = false;
+  for (const [k, v] of Object.entries(names ?? {})) {
+    if (!/^[0-9a-f]{64}$/.test(k) || typeof v !== 'string' || app.deviceNames[k] === v) continue;
+    app.deviceNames[k] = v.slice(0, 60);
+    changedAny = true;
+  }
+  if (changedAny) {
+    await db.put('kv', 'device-names', app.deviceNames);
+    changed();
   }
 }
 
-/// Sets, changes or (with an empty new PIN) removes the app lock (D37).
-export async function changePin(oldPin: string, newPin: string): Promise<void> {
-  const id = app.identity!;
-  let stored: StoredKey;
-  try {
-    stored = await rewrapKey(id.stored, oldPin, newPin);
-  } catch {
-    throw new Error('That PIN isn’t right.');
-  }
-  app.identity = { ...id, stored };
-  await db.put('kv', 'identity', app.identity);
-  changed();
+async function nameThisDevice(): Promise<void> {
+  app.deviceNames = { ...app.deviceNames, [hex(myPub())]: thisDeviceName() };
+  await db.put('kv', 'device-names', app.deviceNames);
 }
 
 export async function setDisplayName(name: string): Promise<void> {
@@ -286,8 +314,8 @@ export async function setFetchSettings(s: Partial<FetchSettings>): Promise<void>
 }
 
 /// Creates a new identity: a pool whose genesis key is this device.
-export async function createIdentity(pin: string, name: string): Promise<void> {
-  const { stored, key } = await createKey(pin);
+export async function createIdentity(name: string): Promise<void> {
+  const { stored, key } = await createKey();
   app.key = key;
   const pool = blake3(stored.pub);
   const body = { pool, prev: ZERO32, seq: 0, ts: Date.now(), kind: { t: 'genesis', key: stored.pub } as OpKind };
@@ -296,19 +324,20 @@ export async function createIdentity(pin: string, name: string): Promise<void> {
   app.identity = { stored, pool: hex(pool), created: Date.now() };
   await db.put('kv', 'identity', app.identity);
   await setPoolLog(hex(pool), log);
+  await nameThisDevice();
   if (name.trim()) await setDisplayName(name);
   void db.requestPersistence();
   changed();
 }
 
 /// Creates this device's key before it joins an identity by fetching from another device
-/// (D33): the pool is filled in when the link code is read.
-export async function createDeviceKey(pin: string, name: string): Promise<void> {
-  const { stored, key } = await createKey(pin);
+/// (D33): the pool, display name and the rest arrive with the link code.
+export async function createDeviceKey(): Promise<void> {
+  const { stored, key } = await createKey();
   app.key = key;
   app.identity = { stored, pool: '', created: Date.now() };
   await db.put('kv', 'identity', app.identity);
-  if (name.trim()) await setDisplayName(name);
+  await nameThisDevice();
   void db.requestPersistence();
   changed();
 }
@@ -471,6 +500,7 @@ export async function joinWith(log: Bytes, seed: Bytes): Promise<void> {
   app.identity = { ...app.identity!, pool };
   await db.put('kv', 'identity', app.identity);
   await setPoolLog(pool, joined);
+  scheduleSync();
   changed();
 }
 
@@ -782,12 +812,12 @@ function scheduleSync(): void {
     for (const c of app.contacts.values()) if (c.name !== 'New contact') contacts[c.pool] = c.name;
     const channels: Record<string, string> = {};
     for (const c of app.convs.values()) if (c.kind === 2 && c.name) channels[c.id] = c.name;
-    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels, me: app.profile })) });
+    void send(selfConvId(), { t: 'sync', data: new TextEncoder().encode(JSON.stringify({ contacts, channels, me: app.profile, devices: app.deviceNames })) });
   }, 500);
 }
 
 export async function applySync(data: Bytes): Promise<void> {
-  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile };
+  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile; devices?: Record<string, string> };
   try {
     v = JSON.parse(new TextDecoder().decode(data));
   } catch {
@@ -802,6 +832,7 @@ export async function applySync(data: Bytes): Promise<void> {
     const c = app.convs.get(id);
     if (c && typeof name === 'string' && c.name !== name) await saveConv({ ...c, name: name.slice(0, 100) });
   }
+  if (v.devices && typeof v.devices === 'object') await addDeviceNames(v.devices);
   if (v.me && typeof v.me.name === 'string' && typeof v.me.ts === 'number' && v.me.ts > app.profile.ts) {
     app.profile = { name: v.me.name.slice(0, 100), ts: v.me.ts };
     await db.put('kv', 'profile', app.profile);

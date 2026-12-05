@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The fetch screen (D32): a full-screen layer outside the app's re-rendered tree, so the camera
-// preview and the animated code keep running while the rest of the app updates.
+// The sync screen (D32): a guided, three-step process across two devices around a card with two
+// sides. The front shows this device's animated code (the other device fetches from it); the
+// back is this device's camera (it fetches from the other one). Each side moves data one way;
+// flipping both cards between step 1 and step 2 completes the exchange, and the direct
+// connection that follows carries the rest.
+//
+// The screen lives in its own element, kept across the app's re-renders, so the camera and
+// the animation keep running; ui.ts places it into the page.
 
 import * as A from './app.ts';
 import { app } from './app.ts';
 import { decodeQr } from './core.ts';
-import { Direct, RESULT_ITEMS, type Results, apply, open, sealed } from './fetch.ts';
+import { Direct, type Outcome, RESULT_ITEMS, type Results, apply, open, sealed } from './fetch.ts';
 import { FountainDecoder, FountainEncoder } from './fountain.ts';
 import { capacity, encodeQrBytes } from './qr.ts';
 
@@ -14,152 +20,171 @@ const FRAME_VERSION = 15;
 /// How long each frame stays on screen.
 const FRAME_MS = 150;
 
-type Step = 'choose' | 'show' | 'scan' | 'result';
+export type SyncMode = 'sync' | 'link' | 'join';
 
 const fx = {
-  step: null as Step | null,
-  /// This is a link code for a new device (it carries an admit seed).
-  link: false,
+  mode: 'sync' as SyncMode,
+  active: false,
+  /// The card shows the camera (true) or this device's code (false).
+  flipped: false,
   direct: null as Direct | null,
+  /// What this device fetched, and what the other device reported fetching.
   mine: null as Results | null,
   theirs: null as Results | null,
   error: '',
   progress: 0,
+  busy: false,
+  encoder: null as FountainEncoder | null,
   stopShow: null as null | (() => void),
   stopScan: null as null | (() => void),
-  busy: false,
+  onDone: (() => undefined) as () => void,
+  seed: undefined as Uint8Array | undefined,
 };
 
-const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+let root: HTMLElement | null = null;
 
-function layer(): HTMLElement {
-  let el = document.getElementById('fx');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'fx';
-    el.className = 'fx';
-    document.body.appendChild(el);
-    el.addEventListener('click', (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-fx]');
-      if (b) void act(b.dataset.fx!);
+/// The screen's element (created once per sync).
+export function syncElement(): HTMLElement {
+  if (!root) {
+    root = document.createElement('div');
+    root.className = 'sync';
+    root.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sx]');
+      if (b) void act(b.dataset.sx!);
     });
-  }
-  return el;
-}
-
-export const fetchOpen = (): boolean => fx.step !== null;
-
-/// Opens the fetch screen: choosing a direction, scanning, or showing a link code.
-export function openFetch(step: 'choose' | 'scan' | 'link'): void {
-  reset();
-  if (step === 'link') void startShow(true);
-  else if (step === 'scan') void startScan();
-  else {
-    fx.step = 'choose';
     draw();
   }
+  return root;
 }
 
-function reset(): void {
+/// Called after the app re-renders and re-inserts the element: a moved video pauses.
+export function syncAttached(): void {
+  const v = root?.querySelector('video');
+  if (v && v.srcObject) void v.play().catch(() => undefined);
+}
+
+export const syncActive = (): boolean => fx.active;
+export const syncJoining = (): boolean => fx.active && fx.mode === 'join';
+export const syncTitle = (): string => (fx.mode === 'link' ? 'Link a new device' : fx.mode === 'join' ? 'Link this device' : 'Sync with another device');
+
+/// Starts a sync. `link`: this device lets a new device join; `join`: this new device joins.
+export function startSync(mode: SyncMode, onDone: () => void): void {
+  stopSync();
+  Object.assign(fx, { mode, active: true, flipped: mode === 'join', direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
+  syncElement();
+  if (fx.flipped) void startCamera();
+  else void prepareCode();
+}
+
+/// Stops the camera and the animation. A direct transfer under way keeps going.
+export function stopSync(): void {
   fx.stopShow?.();
   fx.stopScan?.();
-  fx.direct?.close();
-  Object.assign(fx, { step: null, link: false, direct: null, mine: null, theirs: null, error: '', progress: 0, stopShow: null, stopScan: null, busy: false });
-}
-
-function close(): void {
-  // A direct transfer that's under way keeps going in the background.
+  fx.stopShow = fx.stopScan = null;
   const d = fx.direct;
-  const running = d && (d.state === 'open' || d.state === 'connecting');
-  fx.stopShow?.();
-  fx.stopScan?.();
-  if (!running) d?.close();
-  fx.direct = running ? d : null;
-  fx.step = null;
-  layer().remove();
-  A.changed();
+  if (d && d.state !== 'open') d.close();
+  fx.active = false;
+  root = null;
 }
+
+const step = (): number => Math.min(3, 1 + (fx.mine ? 1 : 0) + (fx.theirs ? 1 : 0));
 
 async function act(a: string): Promise<void> {
-  switch (a) {
-    case 'close':
-      return close();
-    case 'show':
-      return startShow(false);
-    case 'scan':
-      return startScan();
-    case 'recovery':
-      // The recovery code is created in the app's own dialog, which then comes back here.
-      close();
-      document.dispatchEvent(new CustomEvent('saymore-recovery'));
-      return;
+  if (a === 'flip') return flip(!fx.flipped);
+  if (a === 'recovery') {
+    stopSync();
+    document.dispatchEvent(new CustomEvent('saymore-recovery'));
+    return;
+  }
+  if (a === 'done') {
+    const done = fx.onDone;
+    stopSync();
+    done();
   }
 }
 
-// ---- showing a code ---------------------------------------------------------------------------
-
-async function startShow(link: boolean): Promise<void> {
-  fx.stopScan?.();
-  fx.stopScan = null;
-  fx.step = 'show';
-  fx.link = link;
+async function flip(toCamera: boolean): Promise<void> {
+  fx.flipped = toCamera;
   fx.error = '';
   draw();
+  if (toCamera) {
+    fx.stopShow?.();
+    fx.stopShow = null;
+    await startCamera();
+  } else {
+    fx.stopScan?.();
+    fx.stopScan = null;
+    await prepareCode();
+  }
+}
+
+// ---- the front: this device's code -----------------------------------------------------------
+
+/// Builds this device's code (once per state: a later code carries the answer and results).
+async function prepareCode(): Promise<void> {
+  if (!app.identity?.pool) return;
   try {
-    const seed = link ? await A.createAdmit() : undefined;
-    let offer: string | undefined;
-    let answer: string | undefined;
-    const d = fx.direct;
-    if (d && d.pc.signalingState === 'stable' && d.pc.localDescription?.type === 'answer') answer = d.pc.localDescription.sdp;
-    else if (!d || d.state === 'failed') {
-      fx.direct = watch(new Direct());
-      offer = await fx.direct.offer();
+    if (!fx.encoder) {
+      if (fx.mode === 'link' && !fx.seed) fx.seed = await A.createAdmit();
+      let offer: string | undefined;
+      let answer: string | undefined;
+      const d = fx.direct;
+      if (d?.pc.localDescription?.type === 'answer') answer = d.pc.localDescription.sdp;
+      else if (!d) {
+        fx.direct = watch(new Direct());
+        offer = await fx.direct.offer();
+      }
+      const data = await sealed({ full: false, seed: fx.seed, offer, answer, results: fx.mine ?? undefined });
+      fx.encoder = new FountainEncoder(data, capacity(FRAME_VERSION));
     }
-    const data = await sealed({ full: false, seed, offer, answer, results: fx.mine ?? undefined });
-    const enc = new FountainEncoder(data, capacity(FRAME_VERSION));
-    const canvas = document.getElementById('fx-code') as HTMLCanvasElement | null;
-    if (!canvas || fx.step !== 'show') return;
-    const tick = (): void => paint(canvas, enc.frame());
-    tick();
-    const t = setInterval(tick, FRAME_MS);
-    fx.stopShow = () => clearInterval(t);
+    animate();
   } catch (e) {
     fx.error = (e as Error).message === 'needs-recovery' ? 'needs-recovery' : (e as Error).message;
     draw();
   }
 }
 
+function animate(): void {
+  fx.stopShow?.();
+  const enc = fx.encoder;
+  if (!enc || fx.flipped) return;
+  const tick = (): void => {
+    const canvas = root?.querySelector<HTMLCanvasElement>('canvas.code');
+    if (canvas) paint(canvas, enc.frame());
+  };
+  tick();
+  const t = setInterval(tick, FRAME_MS);
+  fx.stopShow = () => clearInterval(t);
+}
+
 function paint(canvas: HTMLCanvasElement, frame: Uint8Array): void {
+  const side = Math.round(canvas.getBoundingClientRect().width * devicePixelRatio) || 480;
+  if (canvas.width !== side) canvas.width = canvas.height = side;
   const { modules, size } = encodeQrBytes(frame, FRAME_VERSION);
   const n = size + 8;
-  const px = Math.floor(canvas.width / n);
-  const off = Math.floor((canvas.width - px * n) / 2) + 4 * px;
+  const px = Math.floor(side / n);
+  const off = Math.floor((side - px * n) / 2) + 4 * px;
   const g = canvas.getContext('2d')!;
   g.fillStyle = '#fff';
-  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillRect(0, 0, side, side);
   g.fillStyle = '#000';
   for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (modules[r * size + c]) g.fillRect(off + c * px, off + r * px, px, px);
 }
 
-// ---- scanning ---------------------------------------------------------------------------------
+// ---- the back: this device's camera ----------------------------------------------------------
 
-async function startScan(): Promise<void> {
-  fx.stopShow?.();
-  fx.stopShow = null;
-  fx.step = 'scan';
-  fx.error = '';
+async function startCamera(): Promise<void> {
   fx.progress = 0;
-  draw();
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
   } catch {
-    fx.error = 'saymore can’t use the camera. Allow camera access for saymore in your browser’s settings, then try again.';
+    fx.error = 'saymore can’t use the camera. Allow camera access for saymore in your browser’s settings, then flip the card again.';
     draw();
     return;
   }
-  const video = document.getElementById('fx-video') as HTMLVideoElement | null;
-  if (!video || fx.step !== 'scan') {
+  const video = root?.querySelector<HTMLVideoElement>('video');
+  if (!video || !fx.flipped) {
     for (const t of stream.getTracks()) t.stop();
     return;
   }
@@ -193,7 +218,7 @@ async function startScan(): Promise<void> {
     const bytes = decodeQr(gray, w, h);
     if (!bytes || !dec.add(bytes)) return;
     fx.progress = dec.progress;
-    const bar = document.getElementById('fx-progress') as HTMLProgressElement | null;
+    const bar = root?.querySelector<HTMLProgressElement>('progress.scan');
     if (bar) bar.value = fx.progress;
     const data = dec.result();
     if (data) {
@@ -216,16 +241,27 @@ async function received(data: Uint8Array): Promise<void> {
       fx.direct?.close();
       fx.direct = watch(new Direct());
       await fx.direct.answer(p.meta.offer);
-    } else if (p.meta.answer && fx.direct && fx.direct.pc.signalingState === 'have-local-offer') {
+    } else if (p.meta.answer && fx.direct?.pc.signalingState === 'have-local-offer') {
       await fx.direct.accept(p.meta.answer);
     }
-    fx.step = 'result';
+    // The next code this device shows carries the answer and what it fetched.
+    fx.encoder = null;
+    fx.busy = false;
+    if (fx.theirs) {
+      // Both ways done: step 3.
+      fx.flipped = false;
+      draw();
+    } else {
+      // Step 2: show this device's code to the other one.
+      await flip(false);
+    }
+    A.changed();
   } catch (e) {
+    fx.busy = false;
     fx.error = (e as Error).message;
-    fx.step = 'scan';
+    draw();
+    if (fx.flipped) void startCamera();
   }
-  fx.busy = false;
-  draw();
 }
 
 function watch(d: Direct): Direct {
@@ -235,13 +271,13 @@ function watch(d: Direct): Direct {
       fx.theirs = d.theirs;
       fx.stopShow?.();
       fx.stopShow = null;
-      if (fx.step) fx.step = 'result';
+      fx.stopScan?.();
+      fx.stopScan = null;
+      fx.flipped = false;
     }
-    if (fx.step) {
-      const bar = document.getElementById('fx-direct') as HTMLProgressElement | null;
-      if (bar && d.state === 'open') bar.value = d.progress;
-      else draw();
-    }
+    const bar = root?.querySelector<HTMLProgressElement>('progress.direct');
+    if (bar && d.state === 'open') bar.value = d.progress;
+    else draw();
     A.changed();
   };
   return d;
@@ -249,70 +285,62 @@ function watch(d: Direct): Direct {
 
 // ---- drawing ----------------------------------------------------------------------------------
 
-function directLine(): string {
-  const d = fx.direct;
-  if (!d || d.state === 'new') return '';
-  if (d.state === 'connecting') return '<p class="muted small">Connecting to your other device directly…</p>';
-  if (d.state === 'open') return `<p class="muted small">Fetching everything over a direct connection…</p><progress id="fx-direct" max="1" value="${d.progress}"></progress>`;
-  if (d.state === 'failed') return '';
-  return '';
+const ICON: Record<Outcome, string> = {
+  ok: '<span class="ico ok" role="img" aria-label="fetched">✓</span>',
+  failed: '<span class="ico failed" role="img" aria-label="failed">✗</span>',
+  skipped: '<span class="ico skipped" role="img" aria-label="skipped">–</span>',
+};
+
+function results(r: Results): string {
+  const rows = RESULT_ITEMS.map(([k, label]) => `<li data-item="${k}" data-outcome="${r[k]}">${ICON[r[k]]}<span>${label}</span></li>`).join('');
+  const skipped = RESULT_ITEMS.some(([k]) => r[k] === 'skipped');
+  return `<ul class="results">${rows}</ul>${skipped ? '<p class="hint">Skipped items come later through a hub or a direct connection, as your sync preferences say.</p>' : ''}`;
 }
 
-function table(): string {
-  const cell = (r: Results | null, k: keyof Results): string => (r ? (r[k] ? '<span class="tick" aria-label="fetched">✓</span>' : '<span class="cross" aria-label="not fetched">✗</span>') : '<span class="muted">–</span>');
-  const rows = RESULT_ITEMS.map(([k, label]) => `<tr><th scope="row">${label}</th><td>${cell(fx.mine, k)}</td><td>${cell(fx.theirs, k)}</td></tr>`).join('');
-  return `<table class="results"><thead><tr><th></th><th scope="col">This device</th><th scope="col">Other device</th></tr></thead><tbody>${rows}</tbody></table>`;
+function steps(): string {
+  const now = step();
+  const items = ['Hold one device’s code up to the other device’s camera', 'Flip both cards and scan the other way', 'Done'];
+  return `<ol class="steps">${items.map((t, i) => `<li class="${i + 1 < now ? 'past' : i + 1 === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
 }
 
 function draw(): void {
-  if (!fx.step) return;
-  const el = layer();
-  const closeBtn = '<button data-fx="close">Done</button>';
-  let body = '';
-  if (fx.step === 'choose') {
-    body = `<h2>Fetch between your devices</h2>
-      <div class="stack center-buttons"><button class="primary" data-fx="scan">Fetch from the other device</button><button data-fx="show">Let the other device fetch from this one</button></div>
-      <div class="center-buttons">${closeBtn}</div>`;
-  } else if (fx.step === 'show') {
-    const side = Math.max(160, Math.min(window.innerWidth - 80, window.innerHeight - 260, 560));
-    if (fx.error === 'needs-recovery') {
-      body = `<h2>Link a new device</h2><p>Recovery code: <b>not set</b></p>
-        <div class="center-buttons"><button class="primary" data-fx="recovery">Generate a recovery code</button>${closeBtn}</div>`;
-    } else {
-      body = `<h2>${fx.link ? 'Link a new device' : 'Let the other device fetch'}</h2>
-        <p class="muted small">${fx.link ? 'On the new device, choose “I already use saymore on another device” and point its camera here.' : 'On the other device, choose Fetch from the other device and point its camera here.'}</p>
-        ${fx.error ? `<p class="error">${esc(fx.error)}</p>` : ''}
-        <canvas id="fx-code" class="fx-code" width="${Math.round(side * devicePixelRatio)}" height="${Math.round(side * devicePixelRatio)}" data-side="${side}"></canvas>
-        ${directLine()}
-        <div class="center-buttons">${fx.mine ? '' : '<button class="primary" data-fx="scan">Now fetch from the other device</button>'}${closeBtn}</div>`;
-    }
-  } else if (fx.step === 'scan') {
-    body = `<h2>Fetch from the other device</h2>
-      <div class="fx-cam"><video id="fx-video" playsinline muted></video><div class="fx-aim"></div></div>
-      ${fx.busy ? '<p class="muted small">Taking in what was fetched…</p>' : `<progress id="fx-progress" max="1" value="${fx.progress}"></progress>`}
-      ${fx.error ? `<p class="error">${esc(fx.error)}</p>` : ''}
-      <div class="center-buttons">${app.identity?.pool ? closeBtn : ''}</div>`;
+  if (!root || !fx.active) return;
+  const video = root.querySelector('video');
+  const canvas = root.querySelector('canvas.code');
+  const d = fx.direct;
+  const transferring = d?.state === 'open';
+  const finished = step() === 3 && !transferring;
+  let body: string;
+  if (fx.error === 'needs-recovery') {
+    body = '<p>Recovery code: <b>not set</b></p><p class="hint">Your identity needs a recovery code before a second device joins.</p>';
   } else {
-    const d = fx.direct;
-    // Until the direct connection is actually transferring, the other device may still need this one's code.
-    const waiting = d && (d.state === 'open' || d.state === 'done');
-    body = `<h2>Fetched</h2>${table()}${directLine()}
-      <div class="center-buttons">${!fx.theirs && !waiting ? '<button class="primary" data-fx="show">Let the other device fetch from this one</button>' : ''}${closeBtn}</div>`;
+    const say = fx.busy ? 'Taking in what was fetched…' : fx.flipped ? 'Point this camera at the code on your other device.' : 'Show this code to your other device’s camera.';
+    const card = finished
+      ? ''
+      : `<div class="card ${fx.flipped ? 'flipped' : ''}"><div class="card-in">
+          <div class="face front"><canvas class="code" aria-label="This device’s sync code"></canvas></div>
+          <div class="face back"><video playsinline muted aria-label="Camera"></video><div class="aim"></div></div>
+        </div></div>
+        <p class="say">${say}</p>${fx.flipped ? `<progress class="scan" max="1" value="${fx.progress}"></progress>` : ''}`;
+    body = `${steps()}${card}
+      ${fx.error ? `<p class="error">${esc(fx.error)}</p>` : ''}
+      ${transferring ? `<p class="say">Syncing older conversations and attachments…</p><progress class="direct" max="1" value="${d!.progress}"></progress>` : ''}
+      ${fx.mine ? results(fx.mine) : ''}`;
   }
-  const video = document.getElementById('fx-video');
-  const canvas = document.getElementById('fx-code');
-  el.innerHTML = `<div class="fx-card" role="dialog" aria-label="Fetch">${body}</div>`;
-  // Keep a running camera preview or code animation across redraws.
-  const v2 = document.getElementById('fx-video');
+  const joining = fx.mode === 'join' && !app.identity?.pool;
+  const footer =
+    fx.error === 'needs-recovery'
+      ? '<button class="primary" data-sx="recovery">Generate a recovery code</button>'
+      : `${!finished && !joining ? `<button data-sx="flip">${fx.flipped ? 'Flip to this device’s code' : 'Flip to the camera'}</button>` : ''}${joining ? '' : `<button class="${finished ? 'primary' : ''}" data-sx="done">Done</button>`}`;
+  root.innerHTML = `<div class="body">${body}</div><footer class="actions">${footer}</footer>`;
+  // Keep a running camera or animation across redraws.
+  const v2 = root.querySelector('video');
   if (video && v2) {
     v2.replaceWith(video);
     void (video as HTMLVideoElement).play().catch(() => undefined);
   }
-  const c2 = document.getElementById('fx-code') as HTMLCanvasElement | null;
+  const c2 = root.querySelector('canvas.code');
   if (canvas && c2) c2.replaceWith(canvas);
-  else if (c2) {
-    // The page's CSP allows no inline style attributes; size it through the DOM.
-    c2.style.width = `${c2.dataset.side}px`;
-    c2.style.height = `${c2.dataset.side}px`;
-  }
 }
+
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);

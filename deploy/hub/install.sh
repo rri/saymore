@@ -22,6 +22,24 @@ if [ ! -f /var/lib/saymore-hub/hub.key ]; then
 	runuser -u saymore-hub -- env SAYMORE_HUB_DIR=/var/lib/saymore-hub /usr/local/bin/saymore-hub init "$@"
 fi
 systemctl enable --now saymore-hub.service saymore-hub-update.timer
+
+# Open the hub's UDP port in the firewall, and note what was opened so the uninstaller can
+# close exactly that.
+port=$(runuser -u saymore-hub -- env SAYMORE_HUB_DIR=/var/lib/saymore-hub /usr/local/bin/saymore-hub status | awk '/^UDP port/ {print $3}')
+opened=/var/lib/saymore-hub/firewall
+: >"$opened"
+if [ -n "$port" ] && command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+	zones=$( (firewall-cmd --get-default-zone; firewall-cmd --get-active-zones | grep -v '^[[:space:]]') | sort -u)
+	for z in $zones; do
+		firewall-cmd --permanent --zone="$z" --add-port="$port/udp" >/dev/null && echo "firewalld $z $port" >>"$opened"
+	done
+	firewall-cmd --reload >/dev/null
+	echo "Opened UDP port $port in firewalld (zones: $(echo $zones))."
+elif [ -n "$port" ] && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+	ufw allow "$port/udp" comment saymore-hub >/dev/null && echo "ufw - $port" >>"$opened"
+	echo "Opened UDP port $port in ufw."
+fi
+chown saymore-hub:saymore-hub "$opened"
 sleep 3
 runuser -u saymore-hub -- env SAYMORE_HUB_DIR=/var/lib/saymore-hub /usr/local/bin/saymore-hub status
 echo
