@@ -15,18 +15,22 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
 | Party | Learns | Can't |
 |---|---|---|
 | saymore.fyi (or a mirror) | IPs that load the app or download a hub | See links (fragments aren't sent), conversations, or who talks to whom |
-| A participant's hub (its owner) | Content of the conversations it carries, participants' device IPs and timing | Forge messages (authors sign), add keys to another pool, serve conversations its pool isn't in |
+| A participant's hub (its owner) | Who shares conversations with whom (as identity IDs), message timing and sizes, participants' device IPs, call media through its SFU | Read message content or attachments (D41), forge messages (authors sign), add keys to another pool, serve conversations its pools aren't in |
 | Another participant | Your device's IP (direct calls, and their hub sees your devices) | Read conversations they aren't in |
 | Side channel (email, messenger) | That an invite or reply was sent, the hub addresses in it; it can use an invite first | Forge an invite (signed) or a reply (MAC with the invite secret) |
 | Network observer | That a device talks to a hub's IP and port, traffic volume and timing | Read content (DTLS end to end between participants' instances) |
-| A VPS provider hosting a hub | Everything on that machine | — (the owner chose to trust it with their own hub) |
+| A VPS provider hosting a hub | What the hub sees | Read content (D41) |
+| A contact whose hub you use (D42) | Your device keys, which identities you talk with (as IDs), when, message sizes, your devices' IPs | Read your conversations or attachments; act as you |
 
 ## Protections
 
 - **Transport:** every hop is WebRTC DTLS between two participants' instances. Each side signs both
   DTLS fingerprints at the start of the session (attestation), so a man in the middle of the
-  connection setup can't substitute a certificate. There is no app-layer encryption (decided):
-  content is readable by the participant hubs that store it.
+  connection setup can't substitute a certificate.
+- **End-to-end encryption (D41):** message content and attachments are sealed on the author's
+  device; hubs, their owners and anyone with the hub's disk see only ciphertext. Hubs refuse
+  anything else. 1:1 keys are agreed from the two identities' box keys; channel keys travel
+  wrapped. After a suspension the identity takes a new box key the suspended device never gets.
 - **Integrity:** every message, roster, pool operation, invite and reply is Ed25519-signed and
   verified with strict verification in the same Rust code on devices (WASM) and hubs.
 - **The hub rule (D1):** devices connect only to hubs of participant pools; hubs serve only their
@@ -73,8 +77,16 @@ What saymore protects, from whom, and where its limits are. Decisions referenced
   activity-based one; two quorums of a large pool could diverge.
 - **IP exposure:** direct calls show each device's IP to the other; hubs see their participants'
   IPs. There is no anonymity layer.
-- **Content at rest** on hubs and devices is protected only by the host (full-disk encryption
-  recommended); there is no forward secrecy for stored history.
+- **Content at rest** on devices is protected only by the device (with the device lock, only the
+  signing key is locked); there is no forward secrecy for stored history: whoever gets a pool box
+  key reads that identity's 1:1 history under it.
+- **Calls through a hub** (channels, and 1:1 calls without a direct path) are decrypted at the
+  hub's SFU: call media isn't end-to-end encrypted yet (open item).
+- **Metadata:** hubs see which identities share conversations (as IDs), when messages and
+  attachments are sent and their sizes, and their participants' device IPs. A shared hub's owner
+  sees this for the people who use it (D42).
+- **A fetch code** carries the identity's encryption keys; whoever films it can read what those
+  keys open (it already carried recent conversations).
 - **Availability:** a conversation is offline when none of its participants' hubs is online;
   two people without hubs can't talk at all (accepted).
 - **Abuse:** anyone holding a valid ticket can open sessions at a hub until attestation fails; hubs

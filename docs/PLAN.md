@@ -4,7 +4,7 @@ Status: **design agreed and implemented, 2026-12-04; all decisions D1–D30 made
 
 Decided:
 - License: AGPL-3.0-only. Rust for the protocol core and the hub, BLAKE3 in WASM.
-- No app-layer encryption. Content is protected by WebRTC DTLS, with DTLS fingerprints signed by instance keys.
+- ~~No app-layer encryption.~~ **Revised in round 4 (D41):** message content and attachments are encrypted end to end on devices; hubs store only ciphertext. Transport is still WebRTC DTLS, with DTLS fingerprints signed by instance keys.
 - **Device instances run in the browser**, as a PWA served from `https://saymore.fyi`, the same on phones and desktops. There are no native mobile or desktop apps.
 - **Hubs are a native static daemon** (`saymore-hub`) for **Linux only** (D3), on x86-64 and ARM64, built against musl and packaged as a systemd service. Hub-specific behaviour lives only in the hub. Everything else in the user experience is identical.
 - Identity semantics are unchanged: instances are replaceable but not ephemeral, the identity pool is the persistent entity, and keys rotate underneath it.
@@ -79,7 +79,8 @@ Unchanged in substance from the prototype. The details now live in the Rust core
   - **Device lock (optional, per device, D37).** With it on, a device's signing key is wrapped under a secret from the device's own unlock (a passkey's PRF output), so a stolen device is inert. Without it, the key is wrapped with a random key kept in the browser's storage. Either way the key is non-extractable once unwrapped.
   - **Suspend from any one device.** Any unlocked device of the pool can, on its own, sign a suspension of another key. It takes effect at once: hubs stop serving that key, and it stops counting toward quorum, so a two-device pool can still act. After a **7-day contest window** the suspension becomes a removal. If the suspended key signs an objection within the window, the pool is **in dispute**: neither side's suspensions take effect until the **recovery key** signs a resolution.
   - **Remote wipe.** A suspended or removed device that connects to any of the pool's hubs receives a signed order to erase its local data.
-- **Hub records.** A hub key also carries a signed **hub record**: its global IPv6 addresses (UDP 443, D39) and DTLS certificate fingerprint. Every participant checks hubs against it (§6.5). Hub keys are **restricted** (D5): they serve conversations and update their own hub record, but never vote and are not counted in quorum. Any device can suspend a hub, and quorum removes it.
+- **Box keys (D41).** Each device publishes an X25519 box key in the log; the pool has a box key of its own, wrapped in the log for each device and carried by device fetches, and replaced after a suspension. Conversations are encrypted to pool box keys (§8).
+- **Hub records.** A hub key also carries a signed **hub record**: its global IPv6 addresses (one UDP port from 5051–5060, D39) and DTLS certificate fingerprint. Every participant checks hubs against it (§6.5). Hub keys are **restricted** (D5): they serve conversations and update their own hub record, but never vote and are not counted in quorum. Any one device can add a hub (with the hub's own signature) or remove it (round 4, D44).
 - **Manifest chain sync.** A contact that was away fetches the chain of quorum-signed transitions since its last verified manifest, and checks each step.
 - **Recovery key (D14).** An offline key, shown once as words or a QR code and never stored on a device. It is used **only** to settle disputes, never as a normal vote. It is **mandatory before a second voting device can be linked**; a single-device pool can't have disputes.
 
@@ -103,14 +104,14 @@ A device never sends anything for a conversation to any other hub, and a hub ref
 - **No web UI and no HTTP listener.** Setup is a few CLI commands. Day-to-day management happens in the normal app, from any of the owner's devices, over an attested connection.
 
 ### 6.3 Address, port and setup (D3, D4, D39, D40)
-- **One endpoint:** the hub listens on **UDP port 443** at the computer's stable public **IPv6** addresses (global unicast, not temporary privacy addresses). No IPv4, no port mapping, no other port, no DNS names, no STUN.
+- **One endpoint:** the hub listens on **one UDP port from 5051–5060** (the first free one at setup, then kept; D45) at the computer's stable public **IPv6** addresses (global unicast, not temporary privacy addresses). No IPv4, no port mapping, no other port, no DNS names, no STUN.
 - **Setup proves it works, or fails and names the gap** (D39). The installer checks, in order:
   1. a stable public IPv6 address and a default IPv6 route;
-  2. UDP 443 free;
-  3. the machine's own firewall: it opens UDP 443 in firewalld or ufw and records what it opened;
+  2. a UDP port from 5051–5060 free;
+  3. the machine's own firewall: it opens that port in firewalld or ufw and records what it opened;
   4. packets from the internet arrive: saymore.fyi's generic probe sends one datagram with a random nonce to the address (see below).
 
-  If a check fails, it says what's missing ("Allow incoming UDP port 443 to this computer in your router's IPv6 firewall"), undoes what it changed and installs nothing. After setup there is no verification during use.
+  If a check fails, it says what's missing ("Allow incoming UDP port 5051 to this computer in your router's IPv6 firewall"), undoes what it changed and installs nothing. After setup there is no verification during use.
 - **The probe** (`saymore-probe` at `https://saymore.fyi/probe`) is generic: given an IPv6 address, port and nonce, it sends `saymore-probe/1 NONCE` three times. It only probes the /64 the request comes from, keeps an in-memory per-network rate limit cleared every minute, and writes and stores nothing: it can't tell hub installs apart from anything else, and learns nothing about devices, links or contacts.
 - **Addresses change** (a provider renumbers): the hub checks every minute, listens on new addresses, keeps answering on old ones while the system still holds them, and publishes a new hub record. Contacts learn it automatically (D40):
   1. everyone connected gets the new log at once;
@@ -125,7 +126,7 @@ A device never sends anything for a conversation to any other hub, and a hub ref
 ### 6.4 Tickets and connecting
 - A **ticket** contains:
   - the hub's IPv6 addresses;
-  - the port (443);
+  - the port (5051–5060);
   - the DTLS fingerprint;
   - ICE credentials;
   - an access secret: the invite secret for a new contact, or the per-pool secret for known devices.
@@ -136,7 +137,9 @@ A device never sends anything for a conversation to any other hub, and a hub ref
   - if the check fails, the hub closes the connection.
 
 ### 6.5 What a hub does
-For the conversations its pool is in, a hub:
+A hub serves its owner's pool and, as a **shared hub (D42)**, each pool its owner lets use it: the owner turns on "Let <name> use my hub" on a contact's page; that contact's devices add the hub to their pool automatically (unless they switched it off), and it serves them as their own. It stores only ciphertext (D41). When the owner turns sharing off, the hub takes nothing new from that pool, lets its devices read for 7 days, then erases what it held only for them; their devices take the hub out of their pool. A device uses **one of its own hubs at a time**: the first that works, in the order they were added, kept while it keeps working.
+
+For the conversations its pools are in, a hub:
 - **Stores and forwards** messages and attachments, keeping the full history of its pool's conversations. Each hub sets its own retention, and the default is no expiry (D7).
 - **Fans out channel messages** to members' devices that are connected to it.
 - **Forwards call media** as an SFU, for participants connected to it.
@@ -188,7 +191,7 @@ For the conversations its pool is in, a hub:
 - Transfers resume after interruption. The size limit is D20.
 
 ### 8.4 Calls
-- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2).
+- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2). **Call media through the SFU is not yet end-to-end encrypted** (open item after D41): it needs frame encryption in the browser (encoded transforms).
 - The cap is **adaptive** (D21): the hub measures its upload bandwidth, sets the participant cap from it, and lowers video quality as people join. When a direct path between two devices fails, the hub relays their encrypted traffic (D30) rather than terminating it, so 1:1 calls stay end-to-end between devices.
 
 ## 9. Onboarding, invites and device linking
@@ -247,14 +250,15 @@ For the conversations its pool is in, a hub:
    - Last synced: the time.
 3. **No push notifications.**
    - In the app: an unread badge, the title and favicon, and a sound while open.
-4. **Hubs** appear in Settings → Your hubs, showing:
+4. **Camera button** beside Settings (round 4, D43): it reads any saymore code (invite, reply, hub pairing, another device's sync code) and takes photos to send to a conversation. "Paste a link" lives on the camera screen.
+5. **Hubs** appear in Settings → Hubs (own and shared, in the order added, with the one in use marked), showing:
    - status, reachability and when it was last confirmed;
    - address and port;
    - storage used;
    - version, and whether an update is available;
    - "Add a hub", with a guide to download the binary for your OS and architecture from saymore.fyi, verify it, install it and pair it;
    - "Remove hub", which is a quorum change.
-5. **Recovery:**
+6. **Recovery:**
    - a lost device: suspend it from any other device; it is wiped if it reconnects;
    - a lost hub means `init --new` or a new machine plus pairing, and contacts need a fresh invite only if they hold no other ticket;
    - a disputed suspension: settled with the recovery key (D14).
@@ -372,6 +376,11 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D38 | Hub firewall | Open the port or print the command | **decided: the installer opens the hub's UDP port** in firewalld (default and active zones) or ufw, records what it opened, and the uninstaller closes exactly that |
 | D39 | Hub setup | Check the environment; fail with the gap named | **decided:** checks 1–4 (§6.3), the last by saymore.fyi's generic, stateless probe; installation rolls back on any failure |
 | D40 | Address updates for contacts | Push, hub-to-hub delivery, newer-log replies, rediscovery | **decided:** the four paths in §6.3; 1:1 conversations registered at both people's hubs |
+| D41 | Hubs reading content | Encrypt only on shared hubs, or everywhere | **decided (round 4): end-to-end encryption of all conversation content on every hub.** Device and pool box keys (X25519) in the pool log; 1:1 keys agreed from pool box keys, channel keys sent wrapped; AES-256-GCM. Hubs still see metadata (who talks with whom as IDs, timing, sizes, IPs): accepted and shown on the sharing switch. A new pool box key after each suspension. Call media through the SFU: open item |
+| D42 | Using a contact's hub | — | **decided (round 4):** a per-contact switch grants use of your hubs; the contact's devices add them automatically, in order of first appearance, one in use at a time and kept while it works; a hub switched off stays off; on revocation the hub keeps the data 7 days, then erases it. A person can have a hub (own or shared) and add contacts, or have none and add contacts who have one |
+| D43 | Reading codes | Ask people to point their phone's camera | **decided (round 4): a camera button in the app** beside Settings, for codes and photos; "Paste a link" on its screen |
+| D44 | Admitting devices and changing hubs | Quorum | **decided (round 4): any one device** may admit a new device and add or remove a hub; other key changes keep quorum |
+| D45 | Hub port | UDP 443 | **revised (round 4): one UDP port from 5051–5060**, the first free one at setup, kept after that; no capability needed |
 
 ## 16. Implementation status (2026-12-04)
 
@@ -435,3 +444,12 @@ installer proves reachability before installing, using saymore.fyi's generic pro
 (`crates/saymore-probe`, D39); address changes reach contacts through four paths, including
 hub-to-hub delivery (D40). This also fixed a gap in D8: a 1:1 conversation was never registered
 at the second person's hub, which therefore didn't carry it; devices now register it (`DM`).
+
+**Round 4 (2026-12-05):** hubs use one UDP port from 5051–5060 (D45); any one device admits a
+device or changes hubs (D44); end-to-end encryption of content and attachments (D41, `web/src/e2e.ts`,
+`web/src/keyring.ts`), with hubs refusing anything readable; shared hubs (D42, `GRANT`, a hub
+serving several pools); the camera button (D43); the update banner on every screen (an older
+version could stay stuck behind its lock screen). Departure noted: when a 1:1 call's direct path
+fails, the implementation joins the hub's SFU rather than relaying encrypted traffic (D30), so
+that media is readable at the hub until call encryption is done. Channel keys change at the
+next message after a member leaves or changes its box key, not at once.

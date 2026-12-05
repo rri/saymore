@@ -34,15 +34,17 @@ op hash = BLAKE3(OpBody)          (signatures excluded, so co-signing doesn't ch
 | kind | payload | Signed by |
 |---|---|---|
 | 0 Genesis | key | the key (first op only; `prev` zero, `seq` 0) |
-| 1 AddKey | key, role (0 device, 1 hub) | quorum + the new key |
-| 2 RemoveKey | key | quorum (the target excluded) |
+| 1 AddKey | key, role (0 device, 1 hub) | device: quorum + the new key; hub: one voting device + the hub key |
+| 2 RemoveKey | key | device: quorum (the target excluded); hub: one voting device |
 | 3 Suspend | target | exactly one active, undisputed device |
 | 4 Contest | suspension op hash | exactly the suspension's target, before the window ends |
 | 5 Resolve | list of keys | exactly the recovery key, while a dispute exists |
 | 6 SetRecovery | key | quorum + the recovery key |
 | 7 HubRecord | hub record (§4) | exactly the hub key itself |
-| 8 Admit | key, expiry:u64 | quorum + the admit key; needs a recovery key |
+| 8 Admit | key, expiry:u64 | one voting device + the admit key; needs a recovery key |
 | 9 Join | key, admit key, t:u64, sig by admit[64], sig by key[64] | no op signatures (see below) |
+| 10 DeviceBox | X25519 key[32] | exactly one active device: its own box key (D41) |
+| 11 PoolBox | X25519 key[32], eph[32], count (device[32] wrap[48])* | exactly one active device; at most 64 wraps (D41) |
 
 Rules:
 
@@ -61,6 +63,12 @@ Rules:
   key and the joining key sign `join statement = pool[32] admit[32] key[32] t:u64` under the tag
   `saymore/join/1`. It adds the key as a voting device and uses up the admit. It carries no op
   signatures, so it doesn't depend on the log's head.
+- **Box keys (D41).** The pool's box keys are the distinct `PoolBox` keys in log order; the last
+  is current. Each wrap is the pool box private key, AES-256-GCM-encrypted for one device under
+  `HKDF-SHA-256(X25519(eph, device box key), salt = pool, info = "saymore/wrap/1" ‖ eph ‖ device box
+  key)` (32 bytes of key, 12 of nonce, the pool id as associated data). Repeating the current key
+  with new wraps hands it to devices that published their box key later. A device makes a new
+  pool box key after it suspends another device.
 - **Fork choice** between two valid logs: the longer wins; at equal length, the lower op hash at
   the first difference. (Interim rule.) **Merging** two logs keeps the winner and re-appends, in
   order, every `Join` of the other whose admit the winner hasn't used (`ts` = max(head ts, `t`)).
@@ -82,6 +90,27 @@ id      = BLAKE3(Message without sig)
 | Leave | 5 | (channel only) |
 | PrivateInvite | 6 | bytes (an invite, §5) |
 | Sync | 7 | bytes (own-device data; only in the pool's own conversation) |
+| Sealed | 8 | key id[16], nonce[12], bytes (D41) |
+| Keys | 9 | key id[16], eph[32], count (pool[32] box key[32] wrap[48])* (D41) |
+
+Inside `Sealed` only: `10` Attachment with its file key (hash[32] size:u64 mime name key[32]),
+and `11` HubGrant (`on:u8`, 1:1 only, D42).
+
+**Encryption (D41).** Every content but `Leave` and `Keys` is sealed on the author's device:
+`Sealed.bytes = AES-256-GCM(conversation key, nonce, content, associated data = conv ‖ pool ‖
+author ‖ ts)`, and `key id = tagged("saymore/kid/1", key)[0..16]`. Hubs accept only `Sealed`,
+`Keys` and `Leave`.
+
+- **1:1 key:** `HKDF-SHA-256(X25519(own pool box key, peer's), salt = conv, info = "saymore/conv/1"
+  ‖ lower box key ‖ higher box key)`, from the two pools' current box keys; the pool's own
+  conversation uses its box key with itself. Receivers try their own and the peer's box keys
+  until the key id matches.
+- **Channel key:** random, sent in a `Keys` message, wrapped for each member pool's current box
+  key as for `PoolBox` (salt = conv). A sender makes a new one when a member has left or changed
+  its box key since the current key was sent.
+- **Attachments:** `AES-256-GCM(file key, zero nonce, file, "saymore/file/1")` with a random file
+  key per file; the BLAKE3 hash is of the ciphertext. The file key travels in the sealed content.
+- The device fetch payload (§5.1) carries the pool box private keys and channel keys.
 
 - **1:1 conversation:** `tagged("saymore/dm/1", min(a,b), max(a,b))` of the two pool IDs. A pool's own
   conversation is `dm(pool, pool)`, used for syncing names between its devices.
@@ -100,10 +129,10 @@ HubRecord = count Addr* port:u16 str(ufrag) str(pwd) fp[32]     (fp = SHA-256 of
 Ticket    = hub key[32] HubRecord
 ```
 
-Hubs announce only stable global IPv6 addresses and port 443 (D3, D4); the `ipv4` form remains
-for tests on machines without IPv6.
+Hubs announce only stable global IPv6 addresses and one UDP port from 5051–5060, picked at setup
+(D3, D4); the `ipv4` form remains for tests on machines without IPv6.
 
-A hub listens on UDP port 443 as an **ICE-lite** WebRTC endpoint that accepts any DTLS
+A hub listens on its UDP port as an **ICE-lite** WebRTC endpoint that accepts any DTLS
 client certificate. A browser connects with a ticket alone: it creates an offer with one data
 channel, then sets as the remote answer an SDP built from the ticket (`a=ice-lite`, the ticket's
 ufrag/pwd, `a=fingerprint:sha-256 …`, `a=setup:passive`, one host candidate per address).
@@ -118,8 +147,12 @@ The device signs its own DTLS fingerprint (`local_fp`) and the hub's (`remote_fp
 both against the session and `|ts − now| ≤ 10 min`, and answers with its own attestation, which
 the device checks against the ticket's key and fingerprint.
 
-**The hub rule.** A hub serves a conversation only if its own pool is a current member, and only
-to devices and hubs of member pools. A device connects only to active hubs (with a hub record) of
+**The hub rule.** A hub serves a conversation only if a pool it serves is a current member, and
+only to devices and hubs of member pools. A hub serves its owner's pool and, **shared hubs
+(D42)**, each pool its owner granted it to (`GRANT`) that has added the hub's key (`AddKey`, the
+hub co-signing). After a revocation it takes nothing new from that pool, lets its devices read for
+7 days, then erases the conversations no other served pool is in, the attachments only that pool
+uploaded, and the grant. A device connects only to active hubs (with a hub record) of
 pools that share a conversation with it, or to the single hub named in an invite it is redeeming.
 
 ## 5. Invites, replies, pairing
@@ -196,7 +229,7 @@ are probed (403 otherwise); a few requests per /64 per minute (429). Nothing is 
 Data-channel frames are `type:u8 count (0 u64 | 1 bytes)*` (not signed; signed records travel
 inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Device → hub: `HELLO`,
 `REDEEM`, `OPS`, `PROPOSE`, `SUB`, `MSG`, `BLOB_PUT`, `BLOB_GET`, `SIGNAL`, `ROSTER`, `ISSUE`,
-`PAIR`, `ADMIN`, `CALL_JOIN`, `CALL_LEAVE`, `CALL_ANSWER`, `PING`. Hub → device: `WELCOME`,
+`PAIR`, `ADMIN`, `CALL_JOIN`, `CALL_LEAVE`, `CALL_ANSWER`, `PING`, `DM`, `GRANT`. Hub → device: `WELCOME`,
 `ERROR`, `MSG_AT` (with a per-conversation cursor), `SYNCED`, `OPS_AT`, `PROPOSAL`, `BLOB_DATA`,
 `SIGNAL_FROM`, `CONV`, `REDEEMED`, `ADMIN_STATE`, `CALL_SDP`, `CALL_STATE`, `PONG`.
 
