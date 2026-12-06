@@ -16,23 +16,11 @@ on the server. The workflow is `.github/workflows/ci.yml`.
 Releases live in `/mnt/data/saymore/www/releases/<date>-<commit>/`; `/mnt/data/saymore/www/current`
 points at the one served.
 
-## Temporary password
-
-Until the app and CI are ready, the whole site needs a password (Caddy basic auth), except
-`manifest.webmanifest` and the icons, which browsers fetch without credentials when installing the
-app. The user is `saymore`; the bcrypt hash is only on the server, in `/etc/caddy/saymore-password`
-(root:caddy 640), and the password itself in `~/.config/saymore/site-password` on the workstation.
-
-- Change it: `caddy hash-password` on the server, write `saymore HASH` to that file, `systemctl reload caddy`.
-- Hubs: download with `curl -u saymore:PASSWORD`. Their automatic updates fail while the gate is up.
-- Remove it: delete the `@gated` and `basic_auth` lines from the Caddyfile here and on the server,
-  then delete `/etc/caddy/saymore-password` and reload Caddy.
-
 ## The probe service (D39)
 
 `saymore-probe` (`crates/saymore-probe`) answers `https://saymore.fyi/probe` for hub installers. It runs
 as `saymore-probe.service` (DynamicUser, sandboxed, no state), behind the `handle /probe` block in
-the Caddyfile, which also exempts it from the temporary password. Install or update it as root:
+the Caddyfile. Install or update it as root:
 build the static binary (`cargo build --release -p saymore-probe` in Alpine), then
 `install -m 755 saymore-probe /usr/local/bin/ && install -m 644 saymore-probe.service /etc/systemd/system/
 && systemctl daemon-reload && systemctl enable --now saymore-probe`. CI doesn't deploy it.
