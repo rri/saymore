@@ -84,18 +84,20 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    container: rust:1.98.1-alpine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: apk add musl-dev gcc make perl file
-      - name: Build the static hub
-        run: cargo build --release --locked -p saymore-hub
-      - name: Check that it's static and runs
+      # Only the build runs in Alpine: GitHub's JavaScript actions (checkout, upload) can't run
+      # inside an Alpine container on ARM runners.
+      - name: Build the static hub, check that it's static and runs
         run: |
-          bin=target/release/saymore-hub
-          file "$bin" | grep -Eq 'static(-pie)? linked'
-          "$bin" version
-          cp "$bin" saymore-hub-${{ matrix.arch }}
+          docker run --rm -v "$PWD":/src -w /src rust:${{ env.RUST_VERSION }}-alpine sh -euc '
+            apk add -q musl-dev gcc make perl file
+            cargo build --release --locked -p saymore-hub
+            bin=target/release/saymore-hub
+            file "$bin" | grep -Eq "static(-pie)? linked"
+            "$bin" version
+            cp "$bin" saymore-hub-${{ matrix.arch }}
+          '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hub-${{ matrix.arch }}
