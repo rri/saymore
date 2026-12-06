@@ -15,6 +15,8 @@ saymore.fyi {
 	}
 	# The service worker, the release manifest and the page itself are always revalidated, so an
 	# update is noticed; everything else is fingerprinted by the signed manifest.
+	# Install prompts expect the manifest's own type.
+	header /manifest.webmanifest Content-Type "application/manifest+json"
 	@revalidate path / /index.html /sw.js /releases/manifest
 	header @revalidate Cache-Control "no-cache"
 	# The probe (saymore-probe, deploy/site/saymore-probe.service) sends one datagram to the requester's
