@@ -162,6 +162,12 @@ function reopener(): (() => void) | null {
 
 export function start(root: HTMLElement): void {
   watchBack(reopener);
+  // The device lock closes the app after a minute out of view (D37).
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt >= A.LOCK_AFTER_MS) A.lockScreen();
+  });
   mount(root, view, after);
   subscribe(rerender);
   document.addEventListener('saymore-recovery', () => {

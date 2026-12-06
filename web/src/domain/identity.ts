@@ -82,7 +82,17 @@ export async function load(): Promise<void> {
   changed();
 }
 
-export const isLocked = (): boolean => !!app.identity && !app.key;
+export const isLocked = (): boolean => !!app.identity && (!app.key || app.screenLocked);
+
+/// How long saymore may be out of view before the device lock asks again.
+export const LOCK_AFTER_MS = 60_000;
+
+/// Closes the app behind the lock screen, if the device lock is on and no call is under way.
+export function lockScreen(): void {
+  if (lockKind() !== 'device' || !app.key || app.call) return;
+  app.screenLocked = true;
+  changed();
+}
 
 export const lockKind = (): StoredKey['lock'] => app.identity?.stored.lock ?? 'none';
 
@@ -90,6 +100,13 @@ export const lockKind = (): StoredKey['lock'] => app.identity?.stored.lock ?? 'n
 /// older device locked with a PIN gives its PIN once and is then converted to no lock.
 export async function unlockApp(pin?: string): Promise<void> {
   const id = app.identity!;
+  if (app.key && app.screenLocked) {
+    // The lock screen over a running app: the device's unlock opens it again.
+    await unlock(id.stored);
+    app.screenLocked = false;
+    changed();
+    return;
+  }
   app.key = await unlock(id.stored, pin);
   if (id.stored.lock === 'pin') {
     app.identity = { ...id, stored: await relock(id.stored, 'none', pin) };

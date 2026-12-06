@@ -58,7 +58,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.1 Before an identity
 
-- **L1 Opening.** Until the app can show a screen: the icon's constellation, 72px, centred on the
+- **L0 Opening.** Until the app can show a screen: the icon's constellation, 72px, centred on the
   canvas, turning once every 2.4 s (pulsing instead under reduced motion), appearing after
   0.25 s so a quick start shows nothing. It is in the page itself, so it shows before any script
   runs; the app keeps it in place while it opens storage and the device's key. On iOS, a launch
@@ -76,8 +76,9 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 - **J1 Link this device.** The sync screen (§3.6) in join mode, camera side first, no questions.
   A: Back → W1 (the device key is discarded). R: after the first fetch the device belongs to the
   identity and continues at step 2.
-- **L1 Locked.** With the device lock on: the icon and Unlock (primary), which asks for the
-  device's own unlock. Failure: "saymore stays locked." An older PIN-locked device shows a PIN field
+- **L1 Locked.** With the device lock on, when saymore opens and when it comes back after a
+  minute or more out of view (not during a call): the icon and Unlock (primary), which asks for the
+  device's own unlock and returns to the screen it was on (messages and calls kept arriving). Failure: "saymore stays locked." An older PIN-locked device shows a PIN field
   once and is converted.
 
 ### 3.2 Conversations

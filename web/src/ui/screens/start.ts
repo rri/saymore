@@ -120,12 +120,14 @@ export function startActions(afterUnlock: () => Promise<void>): Record<string, A
     },
     unlock: () =>
       guarded(async () => {
+        const running = !!app.key;
         try {
           await A.unlockApp(A.lockKind() === 'pin' ? val('pin') : undefined);
         } catch {
           throw new Error(A.lockKind() === 'pin' ? 'That PIN isn’t right.' : 'saymore stays locked.');
         }
-        await afterUnlock();
+        // Over a running app, everything is connected already.
+        if (!running) await afterUnlock();
       }),
     'dismiss-wiped': () => {
       localStorage.removeItem('saymore-wiped');

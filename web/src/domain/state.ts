@@ -109,6 +109,9 @@ export const app = {
   /// Pool changes still waiting for other devices' signatures, offered when they fetch.
   outgoing: [] as Op[],
   key: null as CryptoKey | null,
+  /// The device lock closed the app while it ran (a minute in the background); the key stays
+  /// open underneath, so messages and calls still arrive.
+  screenLocked: false,
   pools: new Map<string, { log: Bytes; st: PoolState }>(),
   contacts: new Map<string, Contact>(),
   convs: new Map<string, Conv>(),

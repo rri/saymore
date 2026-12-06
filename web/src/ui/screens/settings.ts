@@ -49,7 +49,7 @@ export const profile = (): string =>
 
 export function security(): string {
   const st = A.myState()!;
-  const lock = settingsState.lockAvailable ? checkRow('Lock with this device’s unlock', 'device-lock', A.lockKind() === 'device', 'Face ID, fingerprint or screen lock, each time saymore opens') : '';
+  const lock = settingsState.lockAvailable ? checkRow('Lock with this device’s unlock', 'device-lock', A.lockKind() === 'device', 'Face ID, fingerprint or screen lock, when saymore opens and after a minute away') : '';
   return frame({
     title: 'Security',
     body: `${lock}<p class="row">Recovery code: <b>${st.recovery ? 'set' : 'not set'}</b></p>`,
