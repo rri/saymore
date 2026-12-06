@@ -22,7 +22,7 @@ import { type Action, type Ctx, guarded } from './parts.ts';
 import { attachMedia, callView, conversation, convActions, home, info, newChannel } from './screens/convs.ts';
 import { accept, camera, invite, linkActions, pair, paste, photo, processPendingLink, reply } from './screens/links.ts';
 import { devices, hubs, prefs, profile, recovery, resolve, security, settings, settingsActions } from './screens/settings.ts';
-import { startActions, startView } from './screens/start.ts';
+import { startActions, startDepth, startReopener, startView } from './screens/start.ts';
 import { startSync, stopSync, syncAttached, syncElement, syncTitle } from './screens/sync.ts';
 
 async function afterUnlock(): Promise<void> {
@@ -75,14 +75,20 @@ function screen(s: Screen): string {
   }
 }
 
+/// The start step showing ('' once past them), and the app's depth for the history (ui/history).
+let preKey = '';
+let depth = 0;
+
 function view(): { html: string; key: string } {
   const pre = startView(afterUnlock);
+  preKey = pre?.key ?? '';
+  depth = pre ? startDepth(pre.key) : stack.length - 1;
   const html = pre ? pre.html : `<div class="app">${screen(top())}</div>${app.call ? callView() : ''}`;
   return { html: html + toasts(), key: pre ? pre.key : `${stack.length}:${top().t}` };
 }
 
 function after(): void {
-  syncBack();
+  syncBack(depth);
   attachMedia();
   syncAttached();
   cameraAttached();
@@ -145,8 +151,17 @@ onLeave((s) => {
 });
 onChange(() => rerender());
 
+/// How Forward reopens the screen showing, after a Back: not a photo preview (its image is
+/// released on leaving) or a recovery code (it isn't shown again by itself).
+function reopener(): (() => void) | null {
+  if (preKey) return startReopener(preKey);
+  const s = top();
+  if (stack.length < 2 || s.t === 'photo' || s.t === 'recovery') return null;
+  return () => push(s);
+}
+
 export function start(root: HTMLElement): void {
-  watchBack();
+  watchBack(reopener);
   mount(root, view, after);
   subscribe(rerender);
   document.addEventListener('saymore-recovery', () => {

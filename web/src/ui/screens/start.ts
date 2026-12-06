@@ -43,6 +43,21 @@ export function startView(afterUnlock: () => Promise<void>): { html: string; key
   return null;
 }
 
+/// For the system Back and Forward (ui/history): the steps before an identity that Back leaves
+/// (setting up, linking this device) are one level above the welcome.
+export const startDepth = (key: string): number => (key === 'pre:create' || (key === 'join' && !app.identity?.pool) ? 1 : 0);
+
+/// How to reopen the step showing (by its render key), or null.
+export function startReopener(key: string): (() => void) | null {
+  if (key === 'pre:create')
+    return () => {
+      state.step = 'create';
+      A.changed();
+    };
+  if (key === 'join' && !app.identity?.pool) return () => void guarded(() => A.createDeviceKey());
+  return null;
+}
+
 function autoUnlock(afterUnlock: () => Promise<void>): void {
   if (state.unlocking) return;
   state.unlocking = true;

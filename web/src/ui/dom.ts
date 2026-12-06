@@ -4,7 +4,8 @@
 // Spec (UX P8):
 // - `mount(root, view, after)` renders `view()` into `root` whenever `rerender()` is called,
 //   at most once per animation frame.
-// - A render never replaces the element under a pressed pointer: it waits until release.
+// - A render never replaces the element under a pressed pointer (the main button): it waits until
+//   release, a context menu or the window losing focus.
 // - Identical markup isn't re-applied (nothing under the user's finger or caret moves), and the
 //   loader already showing (index.html's, at start) is kept rather than restarted.
 // - On the same screen (same `key()`), typed values, checkbox states, focus, selection and the
@@ -37,7 +38,9 @@ export function mount(el: HTMLElement, view: () => { html: string; key: string }
   root = el;
   viewFn = view;
   afterFn = after;
-  el.addEventListener('pointerdown', () => (pressed = true), true);
+  // Only the main button: a right click opens a menu that takes its release, and a render
+  // held back until some later release would leave the screen stale (a Back from that menu).
+  el.addEventListener('pointerdown', (e) => (pressed = e.isPrimary && e.button === 0), true);
   const release = (): void => {
     if (!pressed) return;
     pressed = false;
@@ -51,6 +54,9 @@ export function mount(el: HTMLElement, view: () => { html: string; key: string }
   };
   window.addEventListener('pointerup', release, true);
   window.addEventListener('pointercancel', release, true);
+  // A long press that opens a menu, or the window losing focus, ends the press too.
+  window.addEventListener('contextmenu', release, true);
+  window.addEventListener('blur', release);
 }
 
 export function rerender(): void {
