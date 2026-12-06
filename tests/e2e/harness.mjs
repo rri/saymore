@@ -71,7 +71,9 @@ export async function startHub(appUrl, name = 'hub', bind = lanIp()) {
   return {
     dir,
     port,
-    pair: () => execFileSync(HUB, ['pair'], { env }).toString().match(/(\S+#h=\S+)/)[1],
+    /// A pairing link; `again` unpairs a paired hub first (`pair --yes`).
+    pair: (again = false) => execFileSync(HUB, ['pair', ...(again ? ['--yes'] : [])], { env }).toString().match(/(\S+#h=\S+)/)[1],
+    pairRaw: () => execFileSync(HUB, ['pair'], { env, stdio: ['ignore', 'pipe', 'pipe'] }),
     status: () => execFileSync(HUB, ['status'], { env }).toString(),
     stop: () => current.kill('SIGTERM'),
     /// Stops the hub and starts it again from the same data: same key, port and tickets. With

@@ -11,7 +11,10 @@ impl Hub {
         auth: &Auth,
     ) -> Result<(), (u64, &'static str)> {
         if self.serving().is_some() {
-            return Err((frame::E_DENIED, "this hub already belongs to a pool"));
+            return Err((
+                frame::E_DENIED,
+                "This hub is paired with another identity. To pair it with yours, run `saymore-hub pair` on the hub again and confirm.",
+            ));
         }
         let Auth::Guest { key, pool, log, .. } = auth else {
             return Err((frame::E_DENIED, ""));

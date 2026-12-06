@@ -33,6 +33,11 @@ sudo -u saymore-hub SAYMORE_HUB_DIR=/var/lib/saymore-hub saymore-hub pair
 Scan the printed code with saymore's camera button on one of your devices, or open the printed link
 there.
 
+To pair a hub that is paired with another identity (one you erased, or a hub you are taking
+over), run the same command: it says which identity it is paired with and asks before unpairing
+it (`pair --yes` confirms without asking). The other identity's encrypted data on the hub expires
+with the retention period.
+
 ## Addresses
 
 The hub listens on its UDP port (5051–5060) at this computer's stable public IPv6 addresses, and nowhere else (no
