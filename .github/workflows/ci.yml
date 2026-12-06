@@ -114,6 +114,10 @@ jobs:
     container:
       # Must match @playwright/test in package.json.
       image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c
+    env:
+      # Jobs run as root, but GitHub sets $HOME to a folder owned by another user; Firefox then
+      # refuses to start.
+      HOME: /root
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
