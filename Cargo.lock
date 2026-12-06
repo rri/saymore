@@ -1128,6 +1128,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "saymore-core"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "ed25519-dalek",
+]
+
+[[package]]
+name = "saymore-hub"
+version = "0.2.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "qrcode",
+ "rusqlite",
+ "saymore-core",
+ "str0m",
+]
+
+[[package]]
+name = "saymore-probe"
+version = "0.2.0"
+
+[[package]]
+name = "saymore-wasm"
+version = "0.2.0"
+dependencies = [
+ "saymore-core",
+]
+
+[[package]]
 name = "sctp-proto"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1545,37 +1576,6 @@ dependencies = [
  "rusticata-macros",
  "thiserror",
  "time",
-]
-
-[[package]]
-name = "saymore-core"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "ed25519-dalek",
-]
-
-[[package]]
-name = "saymore-hub"
-version = "0.2.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom 0.4.3",
- "qrcode",
- "rusqlite",
- "str0m",
- "saymore-core",
-]
-
-[[package]]
-name = "saymore-probe"
-version = "0.2.0"
-
-[[package]]
-name = "saymore-wasm"
-version = "0.2.0"
-dependencies = [
- "saymore-core",
 ]
 
 [[package]]

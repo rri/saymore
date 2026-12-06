@@ -14,11 +14,6 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use str0m::channel::{ChannelConfig, ChannelData, ChannelId};
-use str0m::config::Fingerprint;
-use str0m::ice::StunMessage;
-use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, IceCreds, Input, Output, Rtc};
 use saymore_core::attest::{Attest, TAG_ATTEST};
 use saymore_core::crypto::{Hash, Key, sign};
 use saymore_core::frame::{self, Frame};
@@ -27,6 +22,11 @@ use saymore_core::msg::{Content, Message, Roster};
 use saymore_core::pool::{
     Op, OpBody, OpKind, PoolState, Role, TAG_OP, decode_log, encode_log, merge, replay,
 };
+use str0m::channel::{ChannelConfig, ChannelData, ChannelId};
+use str0m::config::Fingerprint;
+use str0m::ice::StunMessage;
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event, IceCreds, Input, Output, Rtc};
 
 mod addresses;
 mod admin;

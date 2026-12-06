@@ -150,7 +150,10 @@ pre.cmds { font-family: var(--mono); background: var(--panel); padding: var(--s3
 /* ---- welcome ---- */
 .welcome .body { display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .brand { display: grid; justify-items: center; gap: var(--s3); margin-bottom: var(--s4); }
-@media (prefers-color-scheme: dark) { .brand-word, .home-brand .brand-word { filter: brightness(1.7) saturate(0.9); } }
+/* The wordmark: "say" coral-pink, "more" ink (light) or near-white (dark). */
+.wm-say { fill: #ff2d6f; }
+.wm-more { fill: #2a1f5c; }
+@media (prefers-color-scheme: dark) { .wm-say { fill: #ff4d85; } .wm-more { fill: #f4f2ff; } }
 .tagline { color: var(--muted); font-family: var(--mono); font-size: 0.875rem; white-space: nowrap; }
 
 /* ---- a conversation ---- */

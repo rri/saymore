@@ -8,9 +8,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use saymore_core::crypto::Key;
 use str0m::Rtc;
 use str0m::config::DtlsCert;
-use saymore_core::crypto::Key;
 
 use crate::store::Store;
 
@@ -59,7 +59,8 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("{}: {e} (run `saymore-hub init` first)", path.display()))
+    std::fs::read(path)
+        .map_err(|e| format!("{}: {e} (run `saymore-hub init` first)", path.display()))
 }
 
 /// The SHA-256 fingerprint of a DTLS certificate, as WebRTC announces it.

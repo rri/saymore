@@ -34,7 +34,8 @@ impl Hub {
         let mut put = |k: &str, v: String| {
             out.vals
                 .push(saymore_core::frame::Val::Bytes(k.as_bytes().to_vec()));
-            out.vals.push(saymore_core::frame::Val::Bytes(v.into_bytes()));
+            out.vals
+                .push(saymore_core::frame::Val::Bytes(v.into_bytes()));
         };
         put("version", env!("CARGO_PKG_VERSION").into());
         put("port", self.id.port.to_string());
