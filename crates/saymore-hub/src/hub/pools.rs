@@ -86,6 +86,13 @@ impl Hub {
         for a in self.member_sessions(&target) {
             self.send(&a, &pf);
         }
+        // Devices that haven't voted and aren't open hear of it (round 7).
+        if let OpKind::ChangeRecovery { votes, .. } | OpKind::RejectRecovery { votes, .. } =
+            &op.body.kind
+        {
+            let voted: Vec<Key> = votes.iter().map(|(k, _)| *k).collect();
+            self.notify_approval(&target, &voted);
+        }
         Ok(())
     }
 

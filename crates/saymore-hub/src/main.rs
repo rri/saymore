@@ -7,6 +7,7 @@ mod check;
 mod hub;
 mod identity;
 mod net;
+mod push;
 mod store;
 mod update;
 
@@ -145,7 +146,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     update::write_conf(&dir, &store);
-    let mut hub = Hub::new(id, store, &bind)?;
+    let mut hub = Hub::new(id, store, &bind, &dir)?;
     for a in hub.local_addrs() {
         println!("saymore-hub {} listening on {a}", env!("CARGO_PKG_VERSION"));
     }

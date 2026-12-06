@@ -3,6 +3,8 @@
 // SHA-256 matches the release manifest, which must carry a valid signature from the release
 // key built into this file. A new version waits until the user agrees to it.
 
+import './sw-push.ts';
+
 const sw = self as unknown as ServiceWorkerGlobalScope;
 declare const RELEASE_PUB: string;
 /// A digest of the app's files: it makes this script differ between releases, which is how

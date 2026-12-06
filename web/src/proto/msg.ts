@@ -29,7 +29,10 @@ export type Content =
   | { t: 'keys'; kid: Bytes; eph: Bytes; wraps: [Bytes, Bytes, Bytes][] }
   | { t: 'hub-grant'; on: boolean }
   /// A channel's name, set by any member; the latest wins (sealed, channels only).
-  | { t: 'channel-name'; name: string };
+  | { t: 'channel-name'; name: string }
+  /// A call started (round 7, sealed): rings members' devices that aren't open, through a push,
+  /// and stays in the conversation as its record.
+  | { t: 'call'; video: boolean };
 
 export interface Envelope {
   conv: Bytes;
@@ -77,6 +80,9 @@ function writeContent(w: Writer, c: Content): void {
     case 'hub-grant':
       w.u8(11).u8(c.on ? 1 : 0);
       break;
+    case 'call':
+      w.u8(13).u8(c.video ? 1 : 0);
+      break;
     case 'channel-name':
       w.u8(12).str(c.name);
       break;
@@ -117,6 +123,8 @@ function readContent(r: Reader): Content {
       return { t: 'hub-grant', on: r.u8() === 1 };
     case 12:
       return { t: 'channel-name', name: r.str().slice(0, 100) };
+    case 13:
+      return { t: 'call', video: r.u8() === 1 };
     default:
       throw new WireError('content kind');
   }

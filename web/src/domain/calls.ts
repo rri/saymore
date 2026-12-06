@@ -23,6 +23,7 @@ import type { Frame } from '../proto/frame.ts';
 import * as F from '../proto/frames.ts';
 import { Role, isSuspended } from '../proto/pool.ts';
 import { myPool, myPub } from './identity.ts';
+import { send } from './convs.ts';
 import { callKeys } from './keyring.ts';
 import { onSignal, sendSignal as signal } from './signals.ts';
 import { ownTickets } from './pool.ts';
@@ -47,6 +48,9 @@ export async function startCall(convId: string, video: boolean): Promise<void> {
   const incoming = app.incomingCalls.get(convId);
   app.incomingCalls.delete(convId);
   const local = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+  // Starting a call (not answering one) records it in the conversation; the record also rings
+  // members' devices that aren't open, through their hubs' pushes (round 7).
+  if (!incoming) void send(convId, { t: 'call', video }).catch(() => undefined);
   // 1:1 calls try a direct path first (D2); the hub only helps the two devices find each other.
   if (conv.kind === 1 && incoming?.offer && incoming.fromKey) return answerDirect(conv, hub, local, video, incoming.fromKey, incoming.offer);
   if (conv.kind === 1 && !incoming) return offerDirect(conv, hub, local, video);
@@ -206,11 +210,24 @@ function onCallState(f: Frame): void {
   changed();
 }
 
+/// Answer from a notification (round 7): join the conversation's call when its ring arrives,
+/// within a minute.
+let answering: { conv: string; until: number } | null = null;
+export function answerWhenRinging(conv: string): void {
+  answering = { conv, until: Date.now() + 60_000 };
+  if (app.incomingCalls.has(conv)) void answerNow(conv);
+}
+function answerNow(conv: string): Promise<void> {
+  answering = null;
+  return startCall(conv, app.incomingCalls.get(conv)?.video !== false).catch(() => undefined);
+}
+
 async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: Conv, body: { conv: string; sdp?: string; video?: boolean }, c: HubConn): Promise<void> {
   if (kind === 'call' || kind === 'dcall') {
     if (app.call?.conv === conv.id) return;
     app.incomingCalls.set(conv.id, { from: fromPool, ts: Date.now(), fromKey: from, offer: kind === 'dcall' ? body.sdp : undefined, video: body.video });
     changed();
+    if (answering?.conv === conv.id && Date.now() < answering.until) void answerNow(conv.id);
   } else if (kind === 'danswer') {
     const call = app.call;
     if (call && call.conv === conv.id && !call.direct && call.pc.signalingState === 'have-local-offer') {

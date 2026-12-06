@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use saymore_core::crypto::Hash;
+use saymore_core::crypto::{Hash, Key};
 
 pub struct Store {
     pub db: Connection,
@@ -54,7 +54,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS remote_cursors (hub BLOB NOT NULL, conv BLOB NOT NULL, cursor INTEGER NOT NULL, PRIMARY KEY (hub, conv));
              CREATE TABLE IF NOT EXISTS grants (pool BLOB PRIMARY KEY, granted INTEGER NOT NULL, revoked INTEGER);
              CREATE TABLE IF NOT EXISTS blob_pools (hash BLOB NOT NULL, pool BLOB NOT NULL, PRIMARY KEY (hash, pool));
-             CREATE TABLE IF NOT EXISTS usage (pool BLOB PRIMARY KEY, bytes INTEGER NOT NULL);",
+             CREATE TABLE IF NOT EXISTS usage (pool BLOB PRIMARY KEY, bytes INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS push_subs (device BLOB PRIMARY KEY, pool BLOB NOT NULL, endpoint TEXT NOT NULL, p256dh BLOB NOT NULL, auth BLOB NOT NULL, vapid BLOB NOT NULL, created INTEGER NOT NULL);",
         )
         .map_err(e)?;
         let blobs = dir.join("blobs");
@@ -346,6 +347,46 @@ impl Store {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// A device's push subscription (round 7), replacing its earlier one.
+    pub fn put_push_sub(&self, pool: &Hash, sub: &crate::push::Sub, now: u64) -> Res<()> {
+        self.db
+            .execute(
+                "INSERT INTO push_subs (device, pool, endpoint, p256dh, auth, vapid, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(device) DO UPDATE SET pool=excluded.pool, endpoint=excluded.endpoint, p256dh=excluded.p256dh, auth=excluded.auth, vapid=excluded.vapid",
+                params![&sub.device[..], &pool[..], sub.endpoint, sub.p256dh, sub.auth, sub.vapid, now as i64],
+            )
+            .map(|_| ())
+            .map_err(e)
+    }
+
+    pub fn drop_push_sub(&self, device: &Key) -> Res<()> {
+        self.db
+            .execute("DELETE FROM push_subs WHERE device=?1", [&device[..]])
+            .map(|_| ())
+            .map_err(e)
+    }
+
+    /// The push subscriptions of a pool's devices.
+    pub fn push_subs(&self, pool: &Hash) -> Vec<crate::push::Sub> {
+        let mut st = self
+            .db
+            .prepare("SELECT device, endpoint, p256dh, auth, vapid FROM push_subs WHERE pool=?1")
+            .unwrap();
+        st.query_map([&pool[..]], |r| {
+            let device: Vec<u8> = r.get(0)?;
+            Ok(crate::push::Sub {
+                device: device.try_into().unwrap_or([0; 32]),
+                endpoint: r.get(1)?,
+                p256dh: r.get(2)?,
+                auth: r.get(3)?,
+                vapid: r.get(4)?,
+            })
+        })
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect()
     }
 
     pub fn drop_proposal(&self, hash: &Hash) {

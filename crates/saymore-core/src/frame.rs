@@ -60,6 +60,11 @@ pub const DM: u8 = 18;
 /// (on = 0). That pool's devices may then add the hub to their pool, and it serves them like
 /// its owner (D42).
 pub const GRANT: u8 = 19;
+/// `[endpoint, p256dh[65], auth[16], vapid[32]]`: this device's Web Push subscription, for its
+/// own hubs to wake it (round 7); an empty endpoint drops it.
+pub const PUSH_SUB: u8 = 20;
+/// `[on]`: this device is on screen (1) or not (0); hubs push only to devices that aren't.
+pub const FOREGROUND: u8 = 21;
 
 // Hub → client.
 /// `[hub attest, hub pool log, conv list, participant logs...]`

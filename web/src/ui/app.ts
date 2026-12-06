@@ -21,7 +21,7 @@ import { type Screen, onChange, onEnter, onLeave, pop, push, stack, top } from '
 import { type Action, type Ctx, guarded } from './parts.ts';
 import { attachMedia, callView, conversation, convActions, home, info, newChannel } from './screens/convs.ts';
 import { accept, camera, invite, linkActions, pair, paste, photo, processPendingLink, reply } from './screens/links.ts';
-import { devices, hubs, prefs, profile, recovery, resolve, security, settings, settingsActions } from './screens/settings.ts';
+import { devices, hubs, notifications, prefs, profile, recovery, resolve, security, settings, settingsActions } from './screens/settings.ts';
 import { startActions, startDepth, startReopener, startView } from './screens/start.ts';
 import { startSync, stopSync, syncAttached, syncElement, syncTitle } from './screens/sync.ts';
 
@@ -60,6 +60,8 @@ function screen(s: Screen): string {
       return devices();
     case 'prefs':
       return prefs();
+    case 'notifications':
+      return notifications();
     case 'hubs':
       return hubs();
     case 'recovery':
@@ -104,6 +106,7 @@ const GO: Record<string, (s: Screen) => Screen> = {
   security: () => ({ t: 'security' }),
   devices: () => ({ t: 'devices' }),
   prefs: () => ({ t: 'prefs' }),
+  notifications: () => ({ t: 'notifications' }),
   hubs: () => ({ t: 'hubs' }),
   invite: () => ({ t: 'invite' }),
   paste: () => ({ t: 'paste' }),
@@ -168,8 +171,32 @@ function reopener(): (() => void) | null {
   return () => push(s);
 }
 
+/// A notification tapped (round 7): open its conversation once saymore is open and unlocked,
+/// and answer its call if asked to.
+let opening: { conv: string; answer: boolean } | null = null;
+function takeOpening(): void {
+  const o = opening;
+  if (!o || !app.ready || A.isLocked() || !app.identity?.pool) return;
+  opening = null;
+  if (!o.conv || !app.convs.has(o.conv)) return;
+  const t = top();
+  if (!(t.t === 'conv' && t.id === o.conv)) push({ t: 'conv', id: o.conv });
+  if (o.answer) A.answerWhenRinging(o.conv);
+}
+
 export function start(root: HTMLElement): void {
   watchBack(reopener);
+  const q = new URLSearchParams(location.search);
+  if (q.has('open')) {
+    opening = { conv: q.get('open') ?? '', answer: q.get('answer') === '1' };
+    history.replaceState(history.state, '', location.pathname);
+  }
+  navigator.serviceWorker?.addEventListener('message', (e) => {
+    if (e.data?.t !== 'open') return;
+    opening = { conv: String(e.data.conv ?? ''), answer: !!e.data.answer };
+    takeOpening();
+  });
+  subscribe(takeOpening);
   // The device lock closes the app after a minute out of view (D37).
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {

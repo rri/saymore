@@ -26,6 +26,7 @@ export type Screen =
   | { t: 'security' }
   | { t: 'devices' }
   | { t: 'prefs' }
+  | { t: 'notifications' }
   | { t: 'hubs' }
   | { t: 'recovery'; code: string; replacing: boolean; next?: 'link' }
   | { t: 'resolve' }

@@ -163,7 +163,17 @@ impl Hub {
         // Any participant's device or hub may hand over any participant's message: signatures
         // prove authorship, and the hub dedups by ID. This is how conversations replicate
         // between participant hubs (D8).
-        self.accept_msg(&bytes, None).map(|_| ())
+        let new = self.accept_msg(&bytes, None)?;
+        // A message worth a notification (the device says so; the hub can't read it) wakes the
+        // other members' devices that aren't open (round 7).
+        let level = f.get_int(1).unwrap_or(0);
+        if new.is_some()
+            && level > 0
+            && let Ok(m) = Message::decode(&bytes)
+        {
+            self.notify_msg(&m, &bytes, level);
+        }
+        Ok(())
     }
 
     pub(super) fn on_roster(

@@ -151,8 +151,8 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.4 Options
 
 - **ST1 Options** (the screen behind the own sigil). Rows with current values: Profile (display
-  name), Security (device lock, recovery code), Devices (count), Sync preferences (recent range),
-  Hubs (count or "None"), and last, Sign out → confirmation → this device removes itself from
+  name), Security (device lock, recovery code), Devices (count), Notifications ("On for this
+  device" / "Off"), Sync preferences (recent range), Hubs (count or "None"), and last, Sign out → confirmation → this device removes itself from
   the identity (a device may, alone) and is erased → W1. On the only device, the confirmation
   says the identity ends.
 - **ST2 Profile.** S: sigil and hash rows; Display name. A: Save.
@@ -180,6 +180,21 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   a new device (primary) → recovery code first if none (RC1) → SY1 (link); Sync with another
   device (with two or more devices) → SY1 (sync); Suspend → confirmation with the exact
   consequences → suspended at once; the identity's box key changes (D41).
+- **ST6 Notifications** (round 7). "Notify me on this device" (a checkbox; "Messages, calls
+  and approvals, while saymore isn't open"); turning it on asks the system's permission. Notes,
+  where they apply: no notifications in this browser (on iPhone and iPad, from the home screen
+  only), no hub of your own, and with the device lock on that a notification doesn't show who
+  or what; always, that the push service learns when, never who or what. R: "Notifications are
+  on/off for this device."; a refusal (no permission, no hub) is an error notice and the box
+  stays as it was.
+- **N1 System notifications.** A message: the contact (or channel) as title, the text as body
+  (in a channel, "<name>: <text>"; "Photo", "Video", "Attachment: <name>", "Offered a private
+  chat"); with the device lock on, or no key yet, "saymore" / "New message". A call: "<name> is
+  calling" (in “<channel>”), "Call" or "Video call", with Answer and Decline where the system
+  offers buttons; it stays until handled. An approval: "Approval needed". Tapping opens saymore
+  at the conversation (unlocking first); Answer also joins the call when its ring arrives.
+  Nothing is pushed while saymore is on screen on that device. A call started is kept in the
+  conversation: "<name> started a (video) call."
 - **ST5 Sync preferences.** "Sync recent conversations up to:" 1, 2 (default), 4 weeks or
   Everything; "Limit data transferred on low-bandwidth connections" (default on).
 - **HB1 Hubs.** S: every hub in the order added: "Your hub" or "Shared by <name>", status "in

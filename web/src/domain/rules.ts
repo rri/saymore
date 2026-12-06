@@ -6,7 +6,10 @@
 // - `parseLink(text)`: `…#i=`, `#r=`, `#h=` (anywhere in the text) or a bare `i=…`; base64url;
 //   null for anything else (UX K3).
 // - `rank(status)`: pending < received < hub < delivered < read; a message's status only rises.
-// - `visibleKinds`: what a conversation shows (text, attachments, private-chat offers, leaves).
+// - `visibleKinds`: what a conversation shows (text, attachments, private-chat offers, leaves,
+//   calls).
+// - `notifyLevel(content)`: what a message is worth to other devices that aren't open (round 7):
+//   a call rings (2), what people say or share notifies (1), the rest (receipts, sync) nothing.
 // - `choosePrimary(order, current, failed)`: the own hub to use (D42).
 // - `isStale(members, left, to, currentBox)`: whether a channel key must be replaced (T6).
 // - `memberOrder(members, me, name)`: you first, then by name (UX C4).
@@ -31,7 +34,9 @@ export function parseLink(text: string): { kind: LinkKind; data: Bytes } | null 
 export type Status = 'pending' | 'received' | 'hub' | 'delivered' | 'read';
 export const rank = (s: Status): number => ['pending', 'received', 'hub', 'delivered', 'read'].indexOf(s);
 
-export const visibleKinds = new Set(['text', 'attachment', 'private-invite', 'leave', 'channel-name']);
+export const notifyLevel = (c: { t: string }): number => (c.t === 'call' ? 2 : c.t === 'text' || c.t === 'attachment' || c.t === 'private-invite' ? 1 : 0);
+
+export const visibleKinds = new Set(['text', 'attachment', 'private-invite', 'leave', 'channel-name', 'call']);
 
 export function choosePrimary(order: string[], current: string, failed: (k: string) => boolean): string | undefined {
   if (!order.length) return undefined;

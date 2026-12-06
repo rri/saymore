@@ -116,6 +116,8 @@ test('every screen, in one walk', async () => {
   await shot(alice, '08-devices');
   await settings(alice, 'prefs');
   await shot(alice, '09-sync-prefs');
+  await settings(alice, 'notifications');
+  await shot(alice, '09b-notifications');
   await settings(alice, 'hubs');
   await shot(alice, '10-hubs-none');
   await home(alice);

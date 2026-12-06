@@ -6,6 +6,7 @@ export * from './state.ts';
 export * from './identity.ts';
 export * from './pool.ts';
 export * from './recovery.ts';
+export * from './push.ts';
 export * from './keyring.ts';
 export * from './convs.ts';
 export * from './invites.ts';

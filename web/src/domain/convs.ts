@@ -34,7 +34,7 @@ import { addDeviceNames, myPool, myPub, sign } from './identity.ts';
 import { issueAtHubs, saveIssued, signedInvite } from './invites.ts';
 import { openContent, sealContent } from './keyring.ts';
 import { acceptsAuthor, convTickets, ownTickets, ticketsOf } from './pool.ts';
-import { rank, visibleKinds } from './rules.ts';
+import { notifyLevel, rank, visibleKinds } from './rules.ts';
 import { takeDisabledHubs, takeGrant } from './sharing.ts';
 import { type Contact, type Conv, INVITE_TTL_MS, type Msg, type Profile, app, changed, on } from './state.ts';
 
@@ -332,8 +332,10 @@ export const contentOf = (m: Msg): Content => m.plain ?? decodeMessage(m.bytes).
 /// participant hub ends up with the full conversation (D8).
 function replicate(conv: Conv, m: Msg): void {
   const have = new Set(m.hubs ?? []);
+  // A message still fresh may wake the members it hasn't reached; an old one shouldn't.
+  const level = m.plain && Date.now() - m.ts < 10 * 60_000 ? notifyLevel(m.plain) : 0;
   for (const h of convHubs(conv)) {
-    if (!have.has(h.key)) h.send({ t: F.MSG, vals: [m.bytes] });
+    if (!have.has(h.key)) h.send({ t: F.MSG, vals: [m.bytes, level] });
   }
 }
 
@@ -406,7 +408,9 @@ export async function send(convId: string, content: Content): Promise<Msg> {
 function pushMsg(msg: Msg): void {
   const conv = app.convs.get(msg.conv);
   if (!conv) return;
-  for (const h of convHubs(conv)) h.send({ t: F.MSG, vals: [msg.bytes] });
+  // The hub can't read it: say whether it's worth waking the other members' devices (round 7).
+  const level = msg.plain ? notifyLevel(msg.plain) : 0;
+  for (const h of convHubs(conv)) h.send({ t: F.MSG, vals: [msg.bytes, level] });
 }
 
 /// Resends messages no hub has confirmed (the outbox).

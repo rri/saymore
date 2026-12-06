@@ -245,12 +245,26 @@ are probed (403 otherwise); a few requests per /64 per minute (429). Nothing is 
 Data-channel frames are `type:u8 count (0 u64 | 1 bytes)*` (not signed; signed records travel
 inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Device → hub: `HELLO`,
 `REDEEM`, `OPS`, `PROPOSE`, `SUB`, `MSG`, `BLOB_PUT`, `BLOB_GET`, `SIGNAL`, `ROSTER`, `ISSUE`,
-`PAIR`, `ADMIN`, `CALL_JOIN`, `CALL_LEAVE`, `CALL_ANSWER`, `PING`, `DM`, `GRANT`. Hub → device: `WELCOME`,
+`PAIR`, `ADMIN`, `CALL_JOIN`, `CALL_LEAVE`, `CALL_ANSWER`, `PING`, `DM`, `GRANT`, `PUSH_SUB`,
+`FOREGROUND`. Hub → device: `WELCOME`,
 `ERROR`, `MSG_AT` (with a per-conversation cursor), `SYNCED`, `OPS_AT`, `PROPOSAL`, `BLOB_DATA`,
 `SIGNAL_FROM`, `CONV`, `REDEEMED`, `ADMIN_STATE`, `CALL_SDP`, `CALL_STATE`, `PONG`.
 
 - **Replication:** a device hands each message to the conversation's other participant hubs that
   don't have it; hubs dedupe by message id.
+- **Notifications (round 7):** `MSG` carries a second value, what the message is worth to other
+  members' devices that aren't open (the hub can't read it): 0 nothing (receipts, sync, keys),
+  1 a message (text, attachment, private-chat offer), 2 a call (content kind 13 `call`, video:u8,
+  sealed). A relayed message carries it only within 10 minutes of being written. Own devices give
+  their own hubs a Web Push subscription (`PUSH_SUB`: endpoint, p256dh[65], auth[16], and the
+  device's own VAPID private key[32], so any own hub can push; an empty endpoint drops it) and
+  say whether they're on screen (`FOREGROUND`). A hub that accepts a new message worth 1 or 2
+  pushes to the subscribed devices of every other member pool that aren't on screen: payload
+  `1 kind conv[32] message` (kind 1 a message, 4 a call; kind 3 `conv[32]` alone when the
+  message is longer than 3800 bytes), encrypted for the subscription (RFC 8291, aes128gcm),
+  signed with the device's VAPID key (RFC 8292, `sub` = the hub's `app_url`), TTL 1 day (a call:
+  60 s, Urgency high). A recovery change still waiting is pushed as `1 2 pool[32]` to devices
+  that haven't voted. A push service answering 404 or 410 drops the subscription.
 - **Attachments** are uploaded in 64 KiB chunks and checked against their BLAKE3 hash when
   complete; downloads are checked again by the device.
 - **Calls:** 1:1 calls first try a direct device-to-device connection over IPv6 host candidates

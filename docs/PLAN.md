@@ -379,7 +379,7 @@ All done (§16); kept for the record.
 | D34 | QR decoder for the camera | Own, in the Rust WASM core | **decided: own, no dependencies** |
 | D35 | Fountain code for animated QR codes | Own LT code | **decided: own LT code. Implemented differently, for review:** a systematic random linear fountain code (one pass of plain blocks, then repair frames that each XOR a random half of the blocks, solved by Gaussian elimination). In tests, LT's sparse frames wasted about 26% of frames after a missed-frame first pass; this wastes under 5% |
 | D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Options → Profile, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
-| D37 | App lock | Passkey or PIN | **decided: optional PIN only (round 1); revised in round 2: no PIN at all.** Each device may turn on its own device lock (Face ID, fingerprint, screen lock) through a passkey with the PRF extension, which encrypts the key. The switch is per device and shown only where the device has a built-in unlock that supports PRF; it's off by default. Older PIN-locked devices are converted at their next unlock |
+| D37 | App lock | Passkey or PIN | **decided: optional PIN only (round 1); revised in round 2: no PIN at all.** Each device may turn on its own device lock (Face ID, fingerprint, screen lock) through a passkey with the PRF extension, which encrypts the key. The switch is per device and shown only where the device has a built-in unlock that supports PRF; it's off by default. Older PIN-locked devices are converted at their next unlock Revised in round 7: with the lock on, saymore also locks when it comes back after a minute or more in the background (not during a call). |
 | D38 | Hub firewall | Open the port or print the command | **decided: the installer opens the hub's UDP port** in firewalld (default and active zones) or ufw, records what it opened, and the uninstaller closes exactly that |
 | D39 | Hub setup | Check the environment; fail with the gap named | **decided:** checks 1–4 (§6.3), the last by saymore.fyi's generic, stateless probe; installation rolls back on any failure |
 | D40 | Address updates for contacts | Push, hub-to-hub delivery, newer-log replies, rediscovery | **decided:** the four paths in §6.3; 1:1 conversations registered at both people's hubs |
@@ -393,6 +393,7 @@ All done (§16); kept for the record.
 | D48 | Signing out | Sign out only, or remove and erase | **decided (round 6):** the menu is called Options and ends with Sign out, which, after confirming, removes this device from the identity (it may do so alone) and erases its data; it can't be undone |
 | D49 | Deleting a contact | Hide, or erase | **decided (round 6): erase** the contact, the 1:1 conversation and its attachments on all of your own devices (synced as a tombstone); shared channels stay |
 | D50 | "Online" | Hub connected, or real presence | **decided (round 6): real presence.** While the app is open, devices send contacts a sealed `here` signal about every minute; a contact is online for 2.5 minutes after one arrives. Hubs see the timing (T25) |
+| D51 | Notifications when saymore isn't open | none, while-open only, Web Push | **decided (round 7): Web Push, opt-in per device, showing sender and text.** Own hubs push a flagged message (or a call, or an approval) to the identity's devices that aren't on screen, through the browser maker's push service; the payload is the sealed message, which the service worker opens. Generic text with the device lock on. A call start is a sealed `call` message, so it rings devices that aren't open and stays in the conversation |
 
 ## 16. Implementation status (2026-12-06)
 
@@ -493,3 +494,16 @@ button; spacing follows written rules. Fixed: a removed hub could never be added
 shared hub off and on failed); an invite made right after pairing a hub could leave the hub out;
 a renamed channel kept its old name on the device that renamed it; the home-screen icon was blank.
 The site's temporary password was removed, and CI deploys every green push to `main`.
+
+**Round 7 (2026-12-06):** no accidental zoom (text fields at 16px, no double-tap zoom, safe
+areas); a loader in the page itself, and iOS launch images, instead of a white screen at launch;
+the system Back and Forward move between screens; notices are one card in one place (errors
+marked red and kept until dismissed, questions instead of browser dialogs, hub refusals in the
+app's words); the device lock closes the app after a minute in the background (D37 revised);
+recovery code changes are approved by the other devices within an hour, or rejected (D14
+revised: votes signed on their own, `ChangeRecovery` and `RejectRecovery`); link and sync have
+four steps that follow the card, and one scan suffices with an own hub online; a hub can be
+paired with another identity once confirmed, and its QR code scans on dark terminals; Devices
+shows its states as tags; notifications through Web Push (D51). Known limit: an operation
+appended on a stale head forks the log, and fork choice keeps one branch (a change made within a
+second or two of another device's can be lost; it isn't merged).

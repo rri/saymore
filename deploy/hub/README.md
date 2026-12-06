@@ -11,7 +11,9 @@ A computer that stays on, with:
 - one UDP port from 5051–5060 free (the installer picks the first free one and keeps it);
 - incoming UDP on that port allowed: in this computer's firewall (the installer opens it in
   firewalld or ufw) and in your router's IPv6 firewall, or your cloud provider's firewall. The
-  installer names the port if it can't get through.
+  installer names the port if it can't get through;
+- for notifications (optional, per device), outgoing HTTPS (TCP 443) to the browsers' push
+  services, such as web.push.apple.com, fcm.googleapis.com and updates.push.services.mozilla.com.
 
 The installer checks all of this before it installs anything (D39). The last check asks
 saymore.fyi's generic probe to send one test packet to this computer; the probe only sends to the

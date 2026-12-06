@@ -71,6 +71,7 @@ function messageRow(c: Conv, m: Msg): string {
   if (ct.t === 'text') body = `<p>${esc(ct.text).replace(/\n/g, '<br>')}</p>`;
   else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size, ct.key);
   else if (ct.t === 'leave') return `<div class="event">${esc(A.memberName(m.pool))} left the channel.</div>`;
+  else if (ct.t === 'call') return `<div class="event">${mine ? 'You' : esc(A.memberName(m.pool))} started a ${ct.video ? 'video ' : ''}call.</div>`;
   else if (ct.t === 'channel-name') return `<div class="event">${esc(A.memberName(m.pool))} named the channel “${esc(ct.name)}”.</div>`;
   else if (ct.t === 'private-invite') {
     let inv: Invite | null = null;

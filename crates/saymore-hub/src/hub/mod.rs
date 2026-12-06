@@ -37,6 +37,7 @@ mod invites;
 pub mod limits;
 mod media;
 mod members;
+mod notify;
 mod pools;
 mod serving;
 
@@ -79,6 +80,8 @@ pub struct Session {
     /// Frame rate limit (T19), and when the session was last told to slow down.
     pub frames: limits::Bucket,
     pub throttled: Option<Instant>,
+    /// The device says it's on screen (FOREGROUND): no pushes to it while it is.
+    pub visible: bool,
 }
 
 pub struct Hub {
@@ -99,6 +102,8 @@ pub struct Hub {
     explicit_bind: bool,
     /// New sessions per network (T19).
     session_limit: limits::SessionLimit,
+    /// Web Push to own devices that aren't open (round 7).
+    pub pusher: crate::push::Pusher,
 }
 
 /// A delivery of this pool's log to one contact hub.
@@ -169,7 +174,12 @@ pub fn parse_hash(s: &str) -> Option<Hash> {
 }
 
 impl Hub {
-    pub fn new(id: Identity, store: Store, bind: &[IpAddr]) -> Result<Hub, String> {
+    pub fn new(
+        id: Identity,
+        store: Store,
+        bind: &[IpAddr],
+        dir: &std::path::Path,
+    ) -> Result<Hub, String> {
         let ips: Vec<IpAddr> = if bind.is_empty() {
             net::global_ipv6()
                 .iter()
@@ -187,6 +197,10 @@ impl Hub {
         }
         let provider = Arc::new(str0m::crypto::from_feature_flags());
         let calls = Calls::new();
+        // VAPID's contact: the app's address (RFC 8292 asks for a URL or mailto).
+        let subject = store
+            .setting("app_url")
+            .unwrap_or_else(|| "https://saymore.fyi/".into());
         let mut hub = Hub {
             id,
             store,
@@ -200,6 +214,7 @@ impl Hub {
             calls,
             explicit_bind: !bind.is_empty(),
             session_limit: limits::SessionLimit::default(),
+            pusher: crate::push::Pusher::start(dir.to_path_buf(), subject),
         };
         hub.refresh_addresses();
         Ok(hub)
@@ -302,6 +317,7 @@ impl Hub {
                                 Instant::now(),
                             ),
                             throttled: None,
+                            visible: true,
                         },
                     );
                 }
@@ -521,6 +537,14 @@ impl Hub {
                     frame::DM => self.on_dm(&f, &pool, role),
                     frame::GRANT => self.on_grant(&f, &pool, role),
                     frame::MSG => self.on_msg(addr, &f, &pool, role),
+                    frame::PUSH_SUB => self.on_push_sub(&f, &key, &pool, role),
+                    frame::FOREGROUND => {
+                        let on = f.get_int(0).unwrap_or(1) != 0;
+                        if let Some(s) = self.sessions.get_mut(&addr) {
+                            s.visible = on;
+                        }
+                        Ok(())
+                    }
                     frame::ROSTER => self.on_roster(addr, &f, &pool),
                     frame::ISSUE => self.on_issue(&f, &key, &pool, role),
                     frame::BLOB_PUT => self.on_blob_put(addr, &f, &pool),

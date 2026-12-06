@@ -40,6 +40,7 @@ cycles at load time.
 | `hub/pools` | Merging, appending, proposals, pairing and adoption | e2e | D44 |
 | `hub/members` | Attestation at HELLO: member or guest; what members are told | e2e | T18, T22 |
 | `hub/invites` | Issuing, redeeming, pairing | e2e `flow` | T15 |
+| `hub/notify`, `push` | Push subscriptions; what wakes whom; RFC 8291 encryption, RFC 8292 VAPID, HTTPS from a worker thread | `push::tests` (RFC 8291 vector), e2e `push` | D51, T39 |
 | `hub/convs` | 1:1 registration, subscriptions, sealed messages only, rosters, call signals | e2e | T1, T3 |
 | `hub/blobs` | Ciphertext attachments by hash | e2e | T1, T20 |
 | `hub/admin` | The owner's status and settings | e2e | — |
@@ -81,6 +82,7 @@ cycles at load time.
 | `domain/files` | Encrypted attachments: photo scaling, parallel upload to every hub, progress | e2e `flow`, `spec` | C2, T1 |
 | `domain/sharing` | Shared hubs: grants, adoption, switching off | e2e `share` | D42, R4 |
 | `domain/signals` | Sealed device-to-device signals through a hub, dispatched by kind | e2e `flow`, `spec` | D46, T3 |
+| `domain/push` | Notifications on this device: permission, VAPID key, subscription to own hubs, on-screen state | e2e `push` | ST6, N1, D51 |
 | `domain/presence` | "here" signals about every minute; online for 2.5 minutes after one | e2e `spec` | H1, C1, T25 |
 | `domain/calls` | Calls: direct then SFU, sealed signals and frames | e2e `flow`, `spec` | CA1–CA3, T2, T3 |
 | `domain/api` | The domain as one namespace for the interface; loads every module so its handlers register | — | — |
@@ -106,7 +108,7 @@ cycles at load time.
 | `ui/app` | Which screen, actions, after-render work, the persistent file input | e2e | — |
 | `styles.css` | The look | visual (layout, touch sizes, contrast light and dark) | P1, P2, P9, F5 |
 | `web/public` | The page with its loader, the install manifest, home-screen icons and iOS launch images (`scripts/gen-icons.mjs`) | unit `icons` | — |
-| `main`, `sw` | Boot (link out of the address bar); verified updates | e2e `sw`, `spec` | T26, T30, T32, R7 |
+| `main`, `sw`, `sw-push` | Boot (link out of the address bar, a notification's conversation); verified updates; pushes opened and shown, taps | e2e `sw`, `spec` | T26, T30, T32, R7 |
 
 ## Equivalence with the previous implementation
 

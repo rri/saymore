@@ -32,10 +32,26 @@ export function settings(): string {
       ${navRow('Profile', 'profile', esc(app.profile.name || 'No display name'))}
       ${navRow('Security', 'security', `${lock}Recovery code ${st?.recovery ? 'set' : 'not set'}`)}
       ${navRow('Devices', 'devices', plural(devs, 'device'))}
+      ${navRow('Notifications', 'notifications', A.pushOn() ? 'On for this device' : 'Off')}
       ${navRow('Sync preferences', 'prefs', `Recent conversations: ${weeks ? plural(weeks, 'week') : 'everything'}`)}
       ${navRow('Hubs', 'hubs', hubs ? plural(hubs, 'hub') : 'None')}
       <button type="button" class="row nav danger" data-action="sign-out"><span class="row-text"><span>Sign out</span><span class="sub">Remove this device from your identity and erase it</span></span></button>
     </nav>`,
+  });
+}
+
+/// ST6: notifications on this device (round 7).
+export function notifications(): string {
+  const why = !A.pushSupported()
+    ? '<p class="hint">This browser can’t show notifications from saymore. On an iPhone or iPad, add saymore to your home screen, then open it from there.</p>'
+    : !A.ownTickets().length
+      ? '<p class="hint">Notifications come through your own hub, and you don’t have one yet.</p>'
+      : '';
+  const lock = A.lockKind() === 'device' ? '<p class="hint">With the device lock on, a notification doesn’t show who wrote or what was said.</p>' : '';
+  return frame({
+    title: 'Notifications',
+    body: `${checkRow('Notify me on this device', 'push-toggle', A.pushOn(), 'Messages, calls and approvals, while saymore isn’t open')}${why}${lock}
+      <p class="hint">Your hub asks your browser’s push service (Apple, Google or Mozilla) to wake this device. The service learns when, never who or what: the message stays encrypted until this device opens it.</p>`,
   });
 }
 
@@ -180,6 +196,18 @@ export const settingsActions: Record<string, Action> = {
       }
     });
   },
+  'push-toggle': ({ el }) =>
+    guarded(async () => {
+      const on = (el as HTMLInputElement).checked;
+      try {
+        await (on ? A.enablePush() : A.disablePush());
+      } finally {
+        // A refusal leaves it as it was (a re-render keeps a ticked box otherwise).
+        (el as HTMLInputElement).checked = A.pushOn();
+        A.changed();
+      }
+      A.notify(on ? 'Notifications are on for this device.' : 'Notifications are off for this device.');
+    }),
   'fetch-weeks': ({ el }) => A.setFetchSettings({ weeks: Number((el as HTMLSelectElement).value) as 0 | 1 | 2 | 4 }),
   'fetch-limit': ({ el }) => A.setFetchSettings({ limit: (el as HTMLInputElement).checked }),
   recovery: () => {
