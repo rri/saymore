@@ -2,6 +2,8 @@
 //! Pool rules, replay and merge (module pool).
 
 use super::*;
+use crate::crypto::Sig;
+use crate::pool::{RECOVERY_WINDOW_MS, TAG_RECOVERY_VOTE, recovery_vote};
 
 #[test]
 fn quorum_table() {
@@ -452,4 +454,121 @@ fn a_removed_hub_may_return_and_a_device_may_leave_alone() {
         ),
         Err(Error::BadValue)
     );
+}
+
+// ---- recovery key changes (round 7) ------------------------------------------------------------
+
+/// Votes by devices `voters` on recovery key `key` proposed by `by` at `proposed`.
+fn votes(
+    log: &Log,
+    key: u8,
+    by: u8,
+    proposed: u64,
+    approve: bool,
+    voters: &[u8],
+) -> Vec<(Key, Sig)> {
+    let st = recovery_vote(&log.ops[0].body.pool, &pk(key), &pk(by), proposed, approve);
+    voters
+        .iter()
+        .map(|&n| (pk(n), sign(n, TAG_RECOVERY_VOTE, &st)))
+        .collect()
+}
+
+fn change(log: &Log, key: u8, by: u8, proposed: u64, voters: &[u8]) -> OpKind {
+    OpKind::ChangeRecovery {
+        key: pk(key),
+        by: pk(by),
+        proposed,
+        votes: votes(log, key, by, proposed, true, voters),
+    }
+}
+
+#[test]
+fn recovery_change_on_the_only_device_applies_at_once() {
+    let mut log = with_recovery();
+    let st = log
+        .push(2000, change(&log, 10, 1, 2000, &[1, 10]), &[1])
+        .unwrap();
+    assert_eq!(st.recovery, Some(pk(10)));
+    // The old key is gone for good.
+    assert_eq!(
+        log.push(2001, change(&log, 9, 1, 2001, &[1, 9]), &[1])
+            .err(),
+        Some(Error::BadValue)
+    );
+}
+
+#[test]
+fn recovery_change_needs_quorum_and_the_new_keys_own_vote() {
+    let mut log = two_device_pool();
+    let k = change(&log, 10, 1, 2000, &[1, 10]);
+    assert_eq!(log.push(2000, k, &[1]).err(), Some(Error::NoQuorum));
+    let k = change(&log, 10, 1, 2000, &[1, 2]);
+    assert_eq!(
+        log.push(2000, k, &[1]).err(),
+        Some(Error::NoProofOfPossession)
+    );
+    // The proposer must approve its own change.
+    let k = change(&log, 10, 1, 2000, &[2, 10]);
+    assert_eq!(log.push(2000, k, &[2]).err(), Some(Error::BadSigners));
+    // A rejection doesn't count as an approval.
+    let mut v = votes(&log, 10, 1, 2000, true, &[1, 10]);
+    v.extend(votes(&log, 10, 1, 2000, false, &[2]));
+    let k = OpKind::ChangeRecovery {
+        key: pk(10),
+        by: pk(1),
+        proposed: 2000,
+        votes: v,
+    };
+    assert_eq!(log.push(2000, k, &[1]).err(), Some(Error::BadSignature));
+    // A key outside the pool can't vote.
+    let k = change(&log, 10, 1, 2000, &[1, 4, 10]);
+    assert_eq!(log.push(2000, k, &[1]).err(), Some(Error::BadSigners));
+    let k = change(&log, 10, 1, 2000, &[1, 2, 10]);
+    assert_eq!(log.push(2000, k, &[2]).unwrap().recovery, Some(pk(10)));
+}
+
+#[test]
+fn recovery_votes_hold_however_the_log_moves_on_within_the_hour() {
+    let mut log = two_device_pool();
+    // Approvals gathered against one head; meanwhile something else is appended.
+    let k = change(&log, 10, 1, 2000, &[1, 2, 10]);
+    log.push(2100, OpKind::DeviceBox { key: pk(30) }, &[1])
+        .unwrap();
+    assert_eq!(log.push(2200, k, &[2]).unwrap().recovery, Some(pk(10)));
+}
+
+#[test]
+fn recovery_change_expires_after_an_hour() {
+    let mut log = two_device_pool();
+    let late = 2000 + RECOVERY_WINDOW_MS + 1;
+    let k = change(&log, 10, 1, 2000, &[1, 2, 10]);
+    assert_eq!(log.push(late, k, &[1]).err(), Some(Error::Expired));
+    // Nor before it was proposed.
+    let k = change(&log, 10, 1, 5000, &[1, 2, 10]);
+    assert_eq!(log.push(4000, k, &[1]).err(), Some(Error::Expired));
+}
+
+#[test]
+fn a_rejected_recovery_key_is_burnt() {
+    let mut log = two_device_pool();
+    // The proposer's own rejection doesn't count.
+    let r = OpKind::RejectRecovery {
+        key: pk(10),
+        by: pk(1),
+        proposed: 2000,
+        votes: votes(&log, 10, 1, 2000, false, &[1]),
+    };
+    assert_eq!(log.push(2001, r, &[1]).err(), Some(Error::NoQuorum));
+    let r = OpKind::RejectRecovery {
+        key: pk(10),
+        by: pk(1),
+        proposed: 2000,
+        votes: votes(&log, 10, 1, 2000, false, &[2]),
+    };
+    let st = log.push(2001, r, &[2]).unwrap();
+    assert_eq!(st.recovery, Some(pk(9)), "the old key still works");
+    // Approvals arriving later can't bring it back.
+    let k = change(&log, 10, 1, 2000, &[1, 2, 10]);
+    assert_eq!(log.push(2002, k, &[1]).err(), Some(Error::BadValue));
 }

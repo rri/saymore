@@ -34,4 +34,6 @@ pub enum Error {
     Backdated = 12,
     Empty = 13,
     FingerprintMismatch = 14,
+    /// Past its time window (a recovery change after its hour).
+    Expired = 15,
 }

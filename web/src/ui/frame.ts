@@ -36,6 +36,7 @@ export const ICONS = {
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   attach: svg('<path d="M12 5v14M5 12h14"/>'),
   back: svg('<path d="M15 5l-7 7 7 7"/>'),
+  copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
 };
 
 /// The paragraph shown wherever a hub is missing (UX HB1, P5), verbatim.
@@ -92,6 +93,8 @@ export function notices(): string {
     if (status === 'suspended') out += card('One of your devices suspended this device. If that wasn’t you, contest it within 7 days.', btn('Contest', 'contest', '', 'primary'), 'alert');
     const st = A.myState();
     if (st?.suspensions.some((s) => s.contested)) out += card('Your devices disagree about a suspension. Settle it with your recovery code.', btn('Settle', 'go', 'data-go="resolve"', 'primary'), 'alert');
+    for (const [id, p] of A.awaitingMyVote())
+      out += card(`A new recovery code was set on another device “${esc(A.proposerName(p))}”, approve this change?`, `${btn('Approve', 'recovery-vote', `data-id="${esc(id)}" data-v="1"`, 'primary')}${btn('Reject', 'recovery-vote', `data-id="${esc(id)}" data-v="0"`)}`);
     for (const [h, p] of app.proposals) out += card(`${esc(A.describeOp(p.op))}?`, `${btn('Approve', 'approve', `data-h="${h}"`, 'primary')}${btn('Ignore', 'reject', `data-h="${h}"`)}`);
     for (const [conv, c] of app.incomingCalls) {
       const cv = app.convs.get(conv);

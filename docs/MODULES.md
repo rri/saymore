@@ -74,6 +74,7 @@ cycles at load time.
 | `domain/rules` | Pure decisions: links, status order, primary hub, stale channel keys, member order, code comparison | `domain.test.mjs` | K3, D42, T6, C4, RC1 |
 | `domain/identity` | Load, create, join (and cancel), unlock, names, preferences, wipe | e2e | W1–W5, J1, L1 |
 | `domain/pool` | Logs, operations, proposals, suspension, recovery, linking, tickets, signing out | core tests, e2e `fetch` | R5, R6, D44 |
+| `domain/recovery` | Recovery code changes: proposing, votes, quorum, outcomes, expiry | core pool tests, e2e `recovery` | RC1, D14 |
 | `domain/keyring` | Box keys, conversation keys, sealing and opening, call keys | `crypto.test.mjs`, e2e | D41, T5, T6, R8 |
 | `domain/convs` | Contacts (and deleting them), conversations, messages, receipts, channels and their shared names, own-device sync | e2e `flow`, `spec` | C1–C4, N1, R9 |
 | `domain/invites` | Invites, replies, links, pairing | e2e `flow`, `share` | I1–I4, PA1, R2, R3 |

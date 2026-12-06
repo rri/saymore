@@ -20,6 +20,10 @@
 //!   device then `Join`s with that key: the join carries two head-independent statements (the
 //!   admit key and the new key each sign pool, admit key, new key and time), so any holder of a
 //!   join can re-append it onto another branch when two copies of the log meet (`merge`).
+//! - A recovery key change (round 7) is proposed by one device and approved by a quorum within
+//!   `RECOVERY_WINDOW_MS`: each approval is a `recovery_vote` signed on its own, so it doesn't
+//!   depend on the log's head; `ChangeRecovery` carries them. `RejectRecovery` carries
+//!   rejections from as many of the other devices as approval needs; the key is then burnt.
 //! - Box keys (D41): one active device sets its own device box key, or the pool's box key with
 //!   wraps for devices (at most 64).
 //!
@@ -43,6 +47,9 @@ use crate::wire::{Reader, Writer};
 
 pub const TAG_OP: &str = "saymore/op/1";
 pub const TAG_JOIN: &str = "saymore/join/1";
+pub const TAG_RECOVERY_VOTE: &str = "saymore/recovery-vote/1";
+/// How long a proposed recovery key can gather approvals (round 7).
+pub const RECOVERY_WINDOW_MS: u64 = 3_600_000;
 pub const SUSPEND_WINDOW_MS: u64 = 7 * 24 * 3600 * 1000;
 /// Messages signed by a removed key are still accepted if signed this soon before removal
 /// settles.

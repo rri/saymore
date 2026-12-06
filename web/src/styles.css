@@ -166,6 +166,9 @@ button.row { width: 100%; border: none; border-radius: 0; background: none; text
 .who { display: flex; align-items: center; gap: var(--s4); margin-bottom: var(--s6); }
 .hash { display: block; background: none; padding: 0; font-size: 0.875rem; line-height: 1.6; letter-spacing: 0.02em; }
 .hash b { color: var(--accent); }
+/* A code with its Copy button beside it. */
+.code-row { display: flex; align-items: center; gap: var(--s2); margin: var(--s4) 0; }
+.code-row .code { flex: 1; margin: 0; }
 .code { font-size: 1.125rem; letter-spacing: 0.05em; word-spacing: 0.3em; background: var(--panel); padding: var(--s3) var(--s4); border-radius: var(--r-s); }
 .qr { display: grid; place-items: center; margin-top: var(--s4); }
 .qr-svg { max-width: 100%; height: auto; }

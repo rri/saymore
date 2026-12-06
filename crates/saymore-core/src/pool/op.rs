@@ -24,6 +24,8 @@ pub enum OpKind {
     Resolve {
         remove: Vec<Key>,
     },
+    /// The first recovery key, or (in logs made before round 7) a change signed by a quorum
+    /// against the log's head.
     SetRecovery {
         key: Key,
     },
@@ -55,6 +57,54 @@ pub enum OpKind {
         eph: Key,
         wraps: Vec<(Key, [u8; 48])>,
     },
+    /// A new recovery key, proposed by device `by` at `proposed` (round 7): `votes` are approvals
+    /// (`recovery_vote` with `approve`), each signed on its own rather than on the log's head, so
+    /// they hold however the log moves on, until `proposed + RECOVERY_WINDOW_MS`. The new key's
+    /// own approval proves possession.
+    ChangeRecovery {
+        key: Key,
+        by: Key,
+        proposed: u64,
+        votes: Vec<(Key, Sig)>,
+    },
+    /// A proposed recovery key rejected by enough of the other devices: it can never be used.
+    RejectRecovery {
+        key: Key,
+        by: Key,
+        proposed: u64,
+        votes: Vec<(Key, Sig)>,
+    },
+}
+
+/// What a device signs to approve or reject a proposed recovery key.
+pub fn recovery_vote(pool: &Hash, key: &Key, by: &Key, proposed: u64, approve: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.fixed(pool)
+        .fixed(key)
+        .fixed(by)
+        .u64(proposed)
+        .u8(u8::from(approve));
+    w.finish()
+}
+
+fn write_votes<'a>(w: &'a mut Writer, votes: &[(Key, Sig)]) -> &'a mut Writer {
+    w.count(votes.len());
+    for (k, s) in votes {
+        w.fixed(k).fixed(s);
+    }
+    w
+}
+
+fn read_votes(r: &mut Reader) -> Result<Vec<(Key, Sig)>, Error> {
+    let n = r.count()?;
+    if n > 64 {
+        return Err(Error::TooLong);
+    }
+    let mut votes = Vec::with_capacity(n);
+    for _ in 0..n {
+        votes.push((r.fixed()?, r.fixed()?));
+    }
+    Ok(votes)
 }
 
 /// What the admit key and the joining key sign for a `Join`.
@@ -127,6 +177,24 @@ impl OpBody {
                 }
                 &mut w
             }
+            OpKind::ChangeRecovery {
+                key,
+                by,
+                proposed,
+                votes,
+            } => {
+                w.u8(12).fixed(key).fixed(by).u64(*proposed);
+                write_votes(&mut w, votes)
+            }
+            OpKind::RejectRecovery {
+                key,
+                by,
+                proposed,
+                votes,
+            } => {
+                w.u8(13).fixed(key).fixed(by).u64(*proposed);
+                write_votes(&mut w, votes)
+            }
         };
         w.finish()
     }
@@ -179,6 +247,18 @@ impl OpBody {
                 }
                 OpKind::PoolBox { key, eph, wraps }
             }
+            12 => OpKind::ChangeRecovery {
+                key: r.fixed()?,
+                by: r.fixed()?,
+                proposed: r.u64()?,
+                votes: read_votes(r)?,
+            },
+            13 => OpKind::RejectRecovery {
+                key: r.fixed()?,
+                by: r.fixed()?,
+                proposed: r.u64()?,
+                votes: read_votes(r)?,
+            },
             _ => return Err(Error::BadValue),
         };
         Ok(OpBody {

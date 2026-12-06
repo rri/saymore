@@ -39,12 +39,14 @@ op hash = BLAKE3(OpBody)          (signatures excluded, so co-signing doesn't ch
 | 3 Suspend | target | exactly one active, undisputed device |
 | 4 Contest | suspension op hash | exactly the suspension's target, before the window ends |
 | 5 Resolve | list of keys | exactly the recovery key, while a dispute exists |
-| 6 SetRecovery | key | quorum + the recovery key |
+| 6 SetRecovery | key | quorum + the recovery key (made before round 7; replayed, still accepted) |
 | 7 HubRecord | hub record (§4) | exactly the hub key itself |
 | 8 Admit | key, expiry:u64 | one voting device + the admit key; needs a recovery key |
 | 9 Join | key, admit key, t:u64, sig by admit[64], sig by key[64] | no op signatures (see below) |
 | 10 DeviceBox | X25519 key[32] | exactly one active device: its own box key (D41) |
 | 11 PoolBox | X25519 key[32], eph[32], count (device[32] wrap[48])* | exactly one active device; at most 64 wraps (D41) |
+| 12 ChangeRecovery | key, by[32], proposed:u64, count (voter[32] vote[64])* | voting devices only; the votes decide (see below) |
+| 13 RejectRecovery | key, by[32], proposed:u64, count (voter[32] vote[64])* | voting devices only; the votes decide (see below) |
 
 Rules:
 
@@ -63,6 +65,19 @@ Rules:
   key and the joining key sign `join statement = pool[32] admit[32] key[32] t:u64` under the tag
   `saymore/join/1`. It adds the key as a voting device and uses up the admit. It carries no op
   signatures, so it doesn't depend on the log's head.
+- **Recovery changes (D14, round 7).** Device `by` proposes `key` at `proposed`. Each device
+  votes on its own: it signs `recovery vote = pool[32] key[32] by[32] proposed:u64 approve:u8`
+  under the tag `saymore/recovery-vote/1`, so a vote doesn't depend on the log's head and holds
+  however the log moves on. `ChangeRecovery` is valid if `proposed` ≤ `ts` ≤ `proposed` + 1 hour,
+  the key was never used in the pool, every vote verifies and comes from a voting device (or the
+  key itself), the key's own vote is there (proof of possession), `by` approves, and at least a
+  quorum of voting devices approve; the key then replaces the recovery key (the old one is
+  removed). `RejectRecovery` is valid until `proposed` + 1 hour if as many voting devices other
+  than `by` reject as approval needs of them (quorum − 1, at least 1); the key is then burnt
+  (removed), so later approvals can't use it. Until either, the old recovery key stands. Votes
+  travel as `PROPOSE` / `PROPOSAL` frames holding one of these ops (head fields unused, no op
+  signatures); a hub checks and merges them per (key, by, proposed) and passes them to the pool's
+  devices; the device whose vote completes either side appends the op.
 - **Box keys (D41).** The pool's box keys are the distinct `PoolBox` keys in log order; the last
   is current. Each wrap is the pool box private key, AES-256-GCM-encrypted for one device under
   `HKDF-SHA-256(X25519(eph, device box key), salt = pool, info = "saymore/wrap/1" ‖ eph ‖ device box

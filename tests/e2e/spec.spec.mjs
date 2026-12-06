@@ -196,14 +196,21 @@ test('conformance with the UX spec and threat model', async () => {
     await home(carol);
   });
 
-  await rule('K3, RC1: wrong input gets a clear message', async () => {
+  await rule('K3, RC1: wrong input gets a clear message; a recovery code is saved only once ticked as saved', async () => {
     await paste(carol, 'not a link');
     await expect(carol.locator('.notice.alert', { hasText: 'doesn’t look like a saymore link' })).toBeVisible();
     await settings(carol, 'security');
     await carol.click('[data-action=recovery]');
-    await carol.fill('#rconfirm', 'AAAA');
-    await carol.click('[data-action=confirm-recovery]');
-    await expect(carol.locator('.notice.alert', { hasText: 'doesn’t match' })).toBeVisible();
+    // The only device: Save, copyable in one tap, enabled once "I have saved" is ticked.
+    const save = carol.locator('[data-action=confirm-recovery]');
+    await expect(save).toHaveText('Save');
+    await expect(save).toBeDisabled();
+    await carol.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await carol.click('.code-row [data-action=copy]');
+    await expect(carol.locator('.notice', { hasText: 'Copied.' })).toBeVisible();
+    expect((await carol.evaluate(() => navigator.clipboard.readText())).trim()).toBe((await carol.locator('.code').textContent()).trim());
+    await carol.locator('input[data-action=recovery-saved]').check();
+    await expect(save).toBeEnabled();
     await home(carol);
   });
 

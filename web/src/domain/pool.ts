@@ -97,26 +97,30 @@ export async function newOp(kind: OpKind, extraSigners: { key: CryptoKey; pub: B
 /// Applies a complete operation locally and pushes the new log to every own hub; an
 /// operation still needing signatures goes out as a proposal.
 export async function submitOp(op: Op): Promise<void> {
-  const cur = app.pools.get(myPool())!;
-  const ops = [...decodeLog(cur.log), encodeOp(op)];
-  const log = encodeLog(ops);
-  let ok = false;
-  try {
-    replayPool(log);
-    ok = true;
-  } catch {
-    /* needs more signatures */
-  }
-  if (ok) {
-    await setPoolLog(myPool(), log);
-    // Every connected hub that carries this pool's conversations needs its current state (to stop
-    // serving a suspended key at once), not only its own hubs: a pool may have none.
-    for (const c of app.hubs.values()) if (c.state === 'open') c.send({ t: F.OPS, vals: [log] });
-  } else {
+  if (!(await appendOwn(op))) {
     for (const c of ownHubs()) c.send({ t: F.PROPOSE, vals: [encodeOp(op)] });
     keepOutgoing(op);
     notify(ownHubs().length ? 'Waiting for approval on your other device.' : 'Waiting for approval on your other device. To send it there, use Sync with another device (Options → Devices).');
   }
+}
+
+export const isRecoveryVote = (op: Op): boolean => op.body.kind.t === 'recovery-change' || op.body.kind.t === 'recovery-reject';
+
+/// Appends a complete operation to this identity's log and sends the log to every connected hub;
+/// false (and nothing changed) if the core doesn't accept it.
+export async function appendOwn(op: Op): Promise<boolean> {
+  const cur = app.pools.get(myPool())!;
+  const log = encodeLog([...decodeLog(cur.log), encodeOp(op)]);
+  try {
+    replayPool(log);
+  } catch {
+    return false;
+  }
+  await setPoolLog(myPool(), log);
+  // Every connected hub that carries this pool's conversations needs its current state (to stop
+  // serving a suspended key at once), not only its own hubs: a pool may have none.
+  for (const c of app.hubs.values()) if (c.state === 'open') c.send({ t: F.OPS, vals: [log] });
+  return true;
 }
 
 /// Keeps a proposal for fetching devices to co-sign (merging signatures on the same change).
@@ -130,7 +134,8 @@ function keepOutgoing(op: Op): void {
 /// Takes a proposal from another device (fetched or through a hub): applies it if it now has
 /// enough signatures, otherwise asks this device's user to approve it.
 export async function takeProposal(op: Op): Promise<void> {
-  if (hex(op.body.pool) !== myPool()) return;
+  // Recovery changes carry votes, not signatures: domain/recovery takes them.
+  if (hex(op.body.pool) !== myPool() || isRecoveryVote(op)) return;
   const h = hex(blake3(encodeOpBody(op.body)));
   const mine = app.outgoing.find((o) => hex(blake3(encodeOpBody(o.body))) === h);
   const sigs = [...(mine?.sigs ?? []), ...op.sigs].filter((sg, i, all) => all.findIndex((x) => eq(x[0], sg[0])) === i);
@@ -153,10 +158,6 @@ export async function takeProposal(op: Op): Promise<void> {
   changed();
 }
 
-export async function setRecovery(code: string): Promise<void> {
-  const r = await recoveryKey(code);
-  await submitOp(await newOp({ t: 'recovery', key: r.pub }, [r]));
-}
 
 /// Lets one new device join by fetching from this one (D33): adds a one-time admit key, valid
 /// for 15 minutes, and returns its seed for the link code. Needs a recovery code first (D14).
@@ -304,7 +305,7 @@ handle(F.OPS_AT, async (c, f) => {
 handle(F.PROPOSAL, async (_c, f) => {
   try {
     const op = decodeOp(f.vals[0] as Bytes);
-    if (hex(op.body.pool) !== myPool() || op.sigs.some(([k]) => eq(k, myPub()))) return;
+    if (hex(op.body.pool) !== myPool() || isRecoveryVote(op) || op.sigs.some(([k]) => eq(k, myPub()))) return;
     app.proposals.set(hex(blake3(encodeOpBody(op.body))), { op, token: hex((f.vals[1] as Bytes) ?? new Uint8Array()) });
     changed();
   } catch {

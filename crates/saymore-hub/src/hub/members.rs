@@ -108,9 +108,21 @@ impl Hub {
             }
         }
         if pool == &home && role == Role::Device {
-            for op in self.store.proposals() {
-                if Op::decode(&op).is_ok_and(|o| &o.body.pool == pool) {
-                    self.send(addr, &Frame::new(frame::PROPOSAL).bytes(op).bytes(vec![]));
+            // Proposals still waiting on devices; the rest (decided, expired, or overtaken by the
+            // log) are dropped rather than offered again.
+            let now = now_ms();
+            for bytes in self.store.proposals() {
+                let Ok(op) = Op::decode(&bytes) else { continue };
+                if &op.body.pool != pool {
+                    continue;
+                }
+                if self.proposal_alive(&op, now) {
+                    self.send(
+                        addr,
+                        &Frame::new(frame::PROPOSAL).bytes(bytes).bytes(vec![]),
+                    );
+                } else {
+                    self.store.drop_proposal(&super::pools::proposal_id(&op));
                 }
             }
         }

@@ -356,7 +356,7 @@ All done (§16); kept for the record.
 | D11 | Read receipts | Off by default, opt-in per contact | **decided** |
 | D12 | Private chat between channel members | Via a single-use invite sent in the channel | **decided**; the invite can be redeemed only by the named recipient's pool, so a channel hub that relays it can't use it |
 | D13 | Protecting against lost or stolen devices | (originally: leases) | **decided: no key expiry; app lock + suspend from any one device with a 7-day contest window + remote wipe.** App lock revised by D37 |
-| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked.** It can also be generated or regenerated any time in Options → Security (it is confirmed by typing it again, and regenerating invalidates the old one) |
+| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked.** It can also be generated or regenerated any time in Options → Security (it is confirmed by ticking "I have saved the recovery code", and regenerating invalidates the old one) Revised in round 7: a change with other devices needs X = quorum − 1 of them to approve it within an hour (votes signed on their own, not on the log's head); as many rejections, or the hour passing, drop it; the old code works until then. |
 | D15 | iOS install before identity | Required | **decided: required** |
 | D16 | Wire encoding | Custom length-prefixed records | **decided** |
 | D17 | Signing and verification | Devices: non-extractable WebCrypto Ed25519 keys, `verify_strict` in WASM. Hub: `ed25519-dalek`. | **decided** |

@@ -5,13 +5,12 @@
 import * as A from '../../domain/api.ts';
 import { app } from '../../domain/state.ts';
 import { deviceLockAvailable, newRecoveryCode } from '../../crypto/keys.ts';
-import { sameCode } from '../../domain/rules.ts';
 import { hex, unhex } from '../../lib/bytes.ts';
 import { esc, plural, utcStamp } from '../../lib/format.ts';
 import type { Ticket } from '../../proto/link.ts';
 import { btn, checkRow, navRow, val } from '../dom.ts';
-import { HUB_NEEDED, frame } from '../frame.ts';
-import { close, push, swap } from '../nav.ts';
+import { HUB_NEEDED, ICONS, frame } from '../frame.ts';
+import { close, onLeave, push, swap } from '../nav.ts';
 import { type Action, guarded, hashRows, sigil } from '../parts.ts';
 
 const RELEASES = 'releases/latest';
@@ -52,19 +51,35 @@ export function security(): string {
   const lock = settingsState.lockAvailable ? checkRow('Lock with this device’s unlock', 'device-lock', A.lockKind() === 'device', 'Face ID, fingerprint or screen lock, when saymore opens and after a minute away') : '';
   return frame({
     title: 'Security',
-    body: `${lock}<p class="row">Recovery code: <b>${st.recovery ? 'set' : 'not set'}</b></p>`,
+    body: `${lock}<p class="row">Recovery code: <b>${recoveryStatus(st)}</b></p>`,
     footer: btn(st.recovery ? 'Regenerate recovery code' : 'Generate recovery code', 'recovery', '', st.recovery ? '' : 'primary'),
   });
 }
 
-export const recovery = (code: string, replacing: boolean): string =>
-  frame({
+function recoveryStatus(st: NonNullable<ReturnType<typeof A.myState>>): string {
+  const n = A.pendingApprovals();
+  if (n !== null) return `pending ${n} approval${n === 1 ? '' : 's'}`;
+  return st.recovery ? 'set' : 'not set';
+}
+
+/// RC1: whether "I have saved the recovery code" is ticked (the button waits for it).
+const rc = { saved: false };
+onLeave((s) => {
+  if (s.t === 'recovery') rc.saved = false;
+});
+
+export function recovery(code: string, replacing: boolean): string {
+  // On the only device a code takes effect at once (Save); otherwise others approve it (Update).
+  const others = A.othersNeeded();
+  const note = others ? `<p class="hint">At least ${others} of your other devices must approve this change within 1 hour. Until then, your current code still works.</p>` : replacing ? '<p class="hint">Your current recovery code stops working once you save this one.</p>' : '';
+  return frame({
     title: 'Recovery code',
-    body: `${replacing ? '<p class="note">Your current recovery code stops working once you save this one.</p>' : ''}
-      <p>It settles disagreements between your devices, for example if a stolen device fights back. Write it down and keep it somewhere safe; it isn’t stored anywhere.</p>
-      <p class="code">${esc(code)}</p><label>Type it again to confirm<input id="rconfirm" autocomplete="off"></label>`,
-    footer: btn('I’ve saved it', 'confirm-recovery', '', 'primary'),
+    body: `<p>Your recovery code allows you to prove your identity in case it is contested by any of your devices. Write it down somewhere safe (it will not be shown again).</p>
+      <div class="code-row"><p class="code">${esc(code)}</p><button type="button" class="icon" data-action="copy" data-text="${esc(code)}" aria-label="Copy the recovery code">${ICONS.copy}</button></div>
+      ${checkRow('I have saved the recovery code', 'recovery-saved', rc.saved)}`,
+    footer: `${note}${btn(others ? 'Update' : 'Save', 'confirm-recovery', rc.saved ? '' : 'disabled', 'primary')}`,
   });
+}
 
 export function devices(): string {
   const st = A.myState()!;
@@ -167,20 +182,36 @@ export const settingsActions: Record<string, Action> = {
   },
   'fetch-weeks': ({ el }) => A.setFetchSettings({ weeks: Number((el as HTMLSelectElement).value) as 0 | 1 | 2 | 4 }),
   'fetch-limit': ({ el }) => A.setFetchSettings({ limit: (el as HTMLInputElement).checked }),
-  recovery: () => push({ t: 'recovery', code: newRecoveryCode(), replacing: !!A.myState()?.recovery }),
+  recovery: () => {
+    rc.saved = false;
+    push({ t: 'recovery', code: newRecoveryCode(), replacing: !!A.myState()?.recovery });
+  },
+  'recovery-saved': ({ el }) => {
+    rc.saved = (el as HTMLInputElement).checked;
+    A.changed();
+  },
   'confirm-recovery': ({ s }) =>
     guarded(async () => {
-      if (s.t !== 'recovery') return;
-      if (!sameCode(val('rconfirm'), s.code)) throw new Error('That doesn’t match. Check what you wrote down.');
+      if (s.t !== 'recovery' || !rc.saved) return;
       await A.confirmPresence();
-      await A.setRecovery(s.code);
-      if (s.next === 'link') swap(s, { t: 'sync', mode: 'link' });
-      else {
-        close(s);
-        A.notify('Recovery code saved.');
-      }
+      const r = await A.setRecovery(s.code);
+      rc.saved = false;
+      if (r === 'saved' && s.next === 'link') return swap(s, { t: 'sync', mode: 'link' });
+      close(s);
+      const n = A.pendingApprovals() ?? 0;
+      A.notify(r === 'saved' ? 'Recovery code saved.' : `Recovery code updated. It’s waiting for ${n} approval${n === 1 ? '' : 's'} from your other devices.`);
     }),
-  'link-device': () => (A.myState()?.recovery ? push({ t: 'sync', mode: 'link' }) : push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' })),
+  'recovery-vote': ({ d }) =>
+    guarded(async () => {
+      await A.confirmPresence();
+      await A.voteRecovery(d.id!, d.v === '1');
+      A.notify(d.v === '1' ? 'Approved.' : 'Rejected.');
+    }),
+  'link-device': () => {
+    rc.saved = false;
+    if (A.myState()?.recovery) push({ t: 'sync', mode: 'link' });
+    else push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' });
+  },
   sync: () => push({ t: 'sync', mode: 'sync' }),
   suspend: ({ d }) => A.ask(`Suspend this device? ${SUSPEND_NOTE.replace('When you suspend a lost or stolen device, it', 'It')}`, 'Suspend', () => A.suspendKey(unhex(d.key!)), 'danger'),
   contest: () => guarded(() => A.contestSuspension()),

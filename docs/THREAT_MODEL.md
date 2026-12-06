@@ -67,6 +67,7 @@ matters), **O** open (tracked in PLAN §16).
 | T11 | A hub adds keys or changes membership (AC2) | M | Hubs never vote (D5); a hub can only publish its own record | core `hubs_do_not_vote_and_publish_records` |
 | T12 | One stolen unlocked device links another device or adds a hub (AC5) | A | Allowed by design (D44); visible in Devices and Hubs; suspend at once; recovery code settles disputes | core `one_device_admits_and_changes_hubs_alone` |
 | T13 | A stolen device suspends the owner's devices (AC5) | M | The target contests; the recovery key resolves (D14) | core suspension tests |
+| T38 | A stolen device replaces the recovery code, to win a later dispute (AC5) | M | A change needs X = quorum − 1 of the other devices to approve it within an hour; each device is asked by name (“<device>”) and may reject; as many rejections burn the new key, and the old code stands until approval. Residual: the device that appends the approved change sets the op's time, so one holding enough approvals could append after the hour if no later op exists (the log orders ops, it can't prove time) | core pool tests (recovery change), e2e `recovery` |
 | T14 | A link code is captured and used first (AC6) | A | One use, 15 minutes; the intruder appears in Devices and can be suspended | core admit/join tests |
 | T15 | An invite is used by someone else first (AC4) | A | Single use (D9), 7 days; the inviter sees who accepted | e2e flow (second use refused) |
 | T16 | A reply is forged | M | MAC under the invite secret, signed | core `invite_reply_roundtrip_and_tamper` |

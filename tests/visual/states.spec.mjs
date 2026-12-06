@@ -110,8 +110,7 @@ test('every screen, in one walk', async () => {
   await shot(alice, '06-security');
   await alice.click('[data-action=recovery]');
   await shot(alice, '07-recovery-code');
-  const code = (await alice.locator('.code').textContent()).trim();
-  await alice.fill('#rconfirm', code);
+  await alice.locator('input[data-action=recovery-saved]').check();
   await alice.click('[data-action=confirm-recovery]');
   await settings(alice, 'devices');
   await shot(alice, '08-devices');

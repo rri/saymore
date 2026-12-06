@@ -4,7 +4,91 @@
 
 use super::*;
 
+/// A stored proposal's id: a recovery change by its key and proposer (its votes grow), any
+/// other change by its body.
+pub(super) fn proposal_id(op: &Op) -> Hash {
+    match &op.body.kind {
+        OpKind::ChangeRecovery {
+            key, by, proposed, ..
+        }
+        | OpKind::RejectRecovery {
+            key, by, proposed, ..
+        } => {
+            let approve = matches!(op.body.kind, OpKind::ChangeRecovery { .. });
+            let mut b = Vec::with_capacity(105);
+            b.push(u8::from(approve));
+            b.extend_from_slice(&op.body.pool);
+            b.extend_from_slice(key);
+            b.extend_from_slice(by);
+            b.extend_from_slice(&proposed.to_be_bytes());
+            saymore_core::crypto::blake3(&b)
+        }
+        _ => op.hash(),
+    }
+}
+
 impl Hub {
+    /// Whether a stored proposal still waits on its devices: a recovery change within its hour
+    /// whose key the pool hasn't used, or another change that applies to the pool's head as it
+    /// is now, short only of signatures. Anything else is gone for good (the log moved on).
+    pub(super) fn proposal_alive(&self, op: &Op, now: u64) -> bool {
+        let Some(st) = self.pool_state(&op.body.pool) else {
+            return false;
+        };
+        match &op.body.kind {
+            OpKind::ChangeRecovery { .. } | OpKind::RejectRecovery { .. } => {
+                st.recovery_votes(&op.body.kind, now).is_ok()
+            }
+            _ => matches!(st.apply(op), Err(saymore_core::Error::NoQuorum)),
+        }
+    }
+
+    /// Votes on a recovery change (round 7) from a device of a pool this hub serves: checked,
+    /// merged with those held, kept, and passed to the pool's devices. A device whose vote
+    /// completes a quorum appends the change itself (a hub can't sign the pool's operations).
+    fn on_recovery_votes(
+        &mut self,
+        mut op: Op,
+        auth: &Auth,
+        now: u64,
+    ) -> Result<(), (u64, &'static str)> {
+        let target = op.body.pool;
+        let allowed = matches!(auth, Auth::Member { pool, role: Role::Device, .. } if *pool == target && self.served().contains(pool));
+        if !allowed {
+            return Err((frame::E_DENIED, "not allowed"));
+        }
+        let st = self.pool_state(&target).ok_or((frame::E_INVALID, "pool"))?;
+        let id = proposal_id(&op);
+        if let Some(prev) = self.store.proposal(&id).and_then(|b| Op::decode(&b).ok())
+            && let (
+                OpKind::ChangeRecovery { votes, .. } | OpKind::RejectRecovery { votes, .. },
+                OpKind::ChangeRecovery { votes: held, .. }
+                | OpKind::RejectRecovery { votes: held, .. },
+            ) = (&mut op.body.kind, prev.body.kind)
+        {
+            for (k, s) in held {
+                if !votes.iter().any(|(k2, _)| *k2 == k) {
+                    votes.push((k, s));
+                }
+            }
+        }
+        match st.recovery_votes(&op.body.kind, now) {
+            Ok(_) => {}
+            Err(saymore_core::Error::Expired) => {
+                self.store.drop_proposal(&id);
+                return Err((frame::E_EXPIRED, "this recovery change has expired"));
+            }
+            Err(_) => return Err((frame::E_INVALID, "this recovery change isn't valid")),
+        }
+        let bytes = op.encode();
+        let _ = self.store.put_proposal(&id, &bytes, now);
+        let pf = Frame::new(frame::PROPOSAL).bytes(bytes).bytes(vec![]);
+        for a in self.member_sessions(&target) {
+            self.send(&a, &pf);
+        }
+        Ok(())
+    }
+
     pub(super) fn sign_op(&self, st: &PoolState, kind: OpKind) -> Op {
         let body = OpBody {
             pool: st.pool,
@@ -155,6 +239,12 @@ impl Hub {
             .map_err(|_| (frame::E_INVALID, "op"))?;
         let target = op.body.pool;
         let now = now_ms();
+        if matches!(
+            op.body.kind,
+            OpKind::ChangeRecovery { .. } | OpKind::RejectRecovery { .. }
+        ) {
+            return self.on_recovery_votes(op, auth, now);
+        }
         // Which pool's state this proposal applies to, and whether the sender may propose it.
         let (state, pairing, token) = match auth {
             // A device of a pool this hub serves; or of a pool it's shared with, adding this hub.

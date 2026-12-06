@@ -34,6 +34,15 @@ test('pool log roundtrips and replays to the core state', () => {
   assert.equal(join.sigs.length, 0);
   const k = join.body.kind;
   assert.ok(C.verify(k.key, W.TAG_JOIN, W.joinStatement(st.pool, k.admit, k.key, k.at), k.byKey));
+  // Round 7: a recovery change with its approvals, then a rejected one, burnt.
+  const change = W.decodeOp(ops[9]).body.kind;
+  assert.equal(change.t, 'recovery-change');
+  assert.equal(W.hex(st.recovery), W.hex(change.key));
+  for (const [v, s] of change.votes) assert.ok(C.verify(v, W.TAG_RECOVERY_VOTE, W.recoveryVote(st.pool, change.key, change.by, change.proposed, true), s));
+  const reject = W.decodeOp(ops[10]).body.kind;
+  assert.equal(reject.t, 'recovery-reject');
+  assert.ok(C.verify(reject.votes[0][0], W.TAG_RECOVERY_VOTE, W.recoveryVote(st.pool, reject.key, reject.by, reject.proposed, false), reject.votes[0][1]));
+  assert.ok(st.removed.some((r) => W.hex(r.key) === W.hex(reject.key) && r.role === 2), 'the rejected key is burnt');
 });
 
 test('merging logs keeps the longer one and moves joins across', () => {

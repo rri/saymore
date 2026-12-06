@@ -315,6 +315,64 @@ impl PoolState {
                     });
                 }
             }
+            OpKind::ChangeRecovery {
+                key,
+                by,
+                proposed,
+                votes,
+            } => {
+                if known(key) {
+                    return Err(Error::BadValue);
+                }
+                if b.ts < *proposed || b.ts > proposed.saturating_add(RECOVERY_WINDOW_MS) {
+                    return Err(Error::Expired);
+                }
+                only_signers(op, &s.voting(), None)?;
+                let voters = counted_votes(&s, key, by, *proposed, true, votes)?;
+                if !votes.iter().any(|(k, _)| k == key) {
+                    return Err(Error::NoProofOfPossession);
+                }
+                // The proposer is a device of the pool and approves its own change.
+                if !voters.contains(by) {
+                    return Err(Error::BadSigners);
+                }
+                if voters.len() < s.quorum_excluding(None) {
+                    return Err(Error::NoQuorum);
+                }
+                if let Some(old) = s.recovery.replace(*key) {
+                    s.removed.push(Removed {
+                        key: old,
+                        role: Role::Recovery,
+                        ts: b.ts,
+                    });
+                }
+            }
+            OpKind::RejectRecovery {
+                key,
+                by,
+                proposed,
+                votes,
+            } => {
+                if known(key) {
+                    return Err(Error::BadValue);
+                }
+                if b.ts > proposed.saturating_add(RECOVERY_WINDOW_MS) {
+                    return Err(Error::Expired);
+                }
+                only_signers(op, &s.voting(), None)?;
+                let voters = counted_votes(&s, key, by, *proposed, false, votes)?;
+                // As many of the other devices as approval needs of them.
+                let need = s.quorum_excluding(None).saturating_sub(1).max(1);
+                if voters.iter().filter(|k| *k != by).count() < need {
+                    return Err(Error::NoQuorum);
+                }
+                // Burnt: a late approval can't bring it back.
+                s.removed.push(Removed {
+                    key: *key,
+                    role: Role::Recovery,
+                    ts: b.ts,
+                });
+            }
             OpKind::HubRecord(rec) => {
                 let [(by, _)] = op.sigs.as_slice() else {
                     return Err(Error::BadSigners);
@@ -414,6 +472,70 @@ pub(super) fn check_sigs(op: &Op, body: &[u8]) -> Result<(), Error> {
 }
 
 /// Every signer must be a voting key, or the key being added.
+impl PoolState {
+    /// Checks a recovery proposal's votes as they stand (round 7), for a hub holding them until a
+    /// device appends the change: still within its hour at `now`, for a key the pool hasn't
+    /// used, every vote valid. Returns the devices whose votes count (not the key's own).
+    pub fn recovery_votes(&self, kind: &OpKind, now: u64) -> Result<Vec<Key>, Error> {
+        let (OpKind::ChangeRecovery {
+            key,
+            by,
+            proposed,
+            votes,
+        }
+        | OpKind::RejectRecovery {
+            key,
+            by,
+            proposed,
+            votes,
+        }) = kind
+        else {
+            return Err(Error::BadValue);
+        };
+        let approve = matches!(kind, OpKind::ChangeRecovery { .. });
+        if self.recovery.as_ref() == Some(key)
+            || self.removed.iter().any(|r| &r.key == key)
+            || self.key(key).is_some()
+        {
+            return Err(Error::BadValue);
+        }
+        if now > proposed.saturating_add(RECOVERY_WINDOW_MS) {
+            return Err(Error::Expired);
+        }
+        counted_votes(self, key, by, *proposed, approve, votes)
+    }
+}
+
+/// The voting devices whose votes (`approve` or not) on a recovery change are valid. Every vote
+/// must verify and come once; a vote by the proposed key itself is checked but not counted.
+fn counted_votes(
+    s: &PoolState,
+    key: &Key,
+    by: &Key,
+    proposed: u64,
+    approve: bool,
+    votes: &[(Key, Sig)],
+) -> Result<Vec<Key>, Error> {
+    let stmt = recovery_vote(&s.pool, key, by, proposed, approve);
+    let voting = s.voting();
+    let mut out = Vec::new();
+    for (i, (k, sig)) in votes.iter().enumerate() {
+        if votes[..i].iter().any(|(k2, _)| k2 == k) {
+            return Err(Error::BadSigners);
+        }
+        if !verify(k, TAG_RECOVERY_VOTE, &stmt, sig) {
+            return Err(Error::BadSignature);
+        }
+        if k != key && !voting.contains(k) {
+            return Err(Error::BadSigners);
+        }
+        if k != key {
+            out.push(*k);
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn only_signers(op: &Op, voting: &[Key], extra: Option<&Key>) -> Result<(), Error> {
     for (k, _) in &op.sigs {
         if !voting.contains(k) && Some(k) != extra {

@@ -203,7 +203,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
     contacts: [...app.contacts.values()],
     convs: [...app.convs.values()].map(({ cursors: _c, unread: _u, ...rest }) => rest),
     msgMeta,
-    proposals: [...app.outgoing, ...[...app.proposals.values()].map((p) => p.op)].map((op) => hex(encodeOp(op))),
+    proposals: [...app.outgoing, ...[...app.proposals.values()].map((p) => p.op), ...A.pendingRecoveryOps()].map((op) => hex(encodeOp(op))),
     offer: opts.offer,
     answer: opts.answer,
     results: opts.results,
@@ -287,7 +287,8 @@ export async function apply(p: Payload): Promise<Results> {
   if (Array.isArray(m.disabledHubs)) await A.takeDisabledHubs(m.disabledHubs);
   for (const h of m.proposals ?? []) {
     try {
-      await A.takeProposal(decodeOp(unhex(h)));
+      const op = decodeOp(unhex(h));
+      await (A.isRecoveryVote(op) ? A.takeRecoveryVotes(op) : A.takeProposal(op));
     } catch {
       /* skip */
     }

@@ -119,6 +119,8 @@ export const app = {
   hubs: new Map<string, HubConn>(),
   issued: [] as Issued[],
   proposals: new Map<string, { op: Op; token: string }>(),
+  /// Recovery code changes in progress (domain/recovery), by key, proposer and time.
+  recoveryProposals: new Map<string, { key: Bytes; by: Bytes; proposed: number; approvals: [Bytes, Bytes][]; rejections: [Bytes, Bytes][] }>(),
   hubAdmin: new Map<string, Record<string, string>>(),
   notices: [] as Notice[],
   call: null as null | {

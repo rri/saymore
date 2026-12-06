@@ -157,11 +157,22 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   says the identity ends.
 - **ST2 Profile.** S: sigil and hash rows; Display name. A: Save.
 - **ST3 Security.** S: "Lock with this device's unlock" (only where the device's unlock can
-  protect the key, D37); "Recovery code: set/not set". A: Generate / Regenerate recovery code → RC1.
-- **RC1 Recovery code.** S: why it matters, the 52-character code in groups of four, "Type it
-  again to confirm"; when replacing, that the old one stops working. A: I've saved it: must match
-  (ignoring case, spaces and dashes), else "That doesn't match…"; then the code is set (and, if
-  reached from linking, the link screen follows).
+  protect the key, D37); "Recovery code: set", "not set", or "pending N approvals" while this
+  device's change waits. A: Generate / Regenerate recovery code → RC1.
+- **RC1 Recovery code.** S: "Your recovery code allows you to prove your identity in case it is
+  contested by any of your devices. Write it down somewhere safe (it will not be shown again).";
+  the 52-character code in groups of four with a Copy icon beside it; "I have saved the recovery
+  code" (a checkbox). A: Save (the only device: in effect at once; if reached from linking, the
+  link screen follows) or Update (other devices exist: above it, "At least X of your other
+  devices must approve this change within 1 hour. Until then, your current code still works."),
+  enabled once the box is ticked; then "Recovery code updated. It's waiting for N approvals from
+  your other devices." R: the other devices show a notice "A new recovery code was set on another
+  device “<device>”, approve this change?" with Approve / Reject (each asks for the device's
+  unlock when the lock is on). Approved by X others in time, it takes effect; rejected by X others,
+  or after an hour, it's dropped and the old code stands. Every device is told how it ended:
+  "Your new recovery code is now in effect…" / "The new recovery code from “<device>” is now in
+  effect."; "…was rejected. The old code still works."; "…wasn't approved within an hour. The old
+  code still works." (the last two as errors, kept until dismissed).
 - **ST4 Devices.** S: one row per device: when it was added (date, time, UTC, monospace), then
   its friendly name, and on the right a label, "This device" or "Suspended" (a pill: smaller
   than a button, no fill, no pointer), or Suspend, all in one column; the suspension note when

@@ -6,8 +6,9 @@
 // Spec:
 // - OpBody = pool[32] prev[32] seq:u64 ts:u64 kind:u8 payload; Op = bytes(OpBody) count
 //   (key[32] sig[64])*; Log = count bytes(Op)*.
-// - Kinds 0–11: genesis, add, remove, suspend, contest, resolve, recovery, hub record, admit,
-//   join, device box, pool box.
+// - Kinds 0–13: genesis, add, remove, suspend, contest, resolve, recovery, hub record, admit,
+//   join, device box, pool box, recovery change, recovery rejected (round 7: votes are
+//   `recoveryVote` statements signed on their own, valid for RECOVERY_WINDOW_MS).
 // - `isSuspended`: a pending (uncontested) suspension targets the key. `isActive(k, role)`: the
 //   key has that role and isn't suspended. `votingKeys`: active devices. `quorum(n)` =
 //   min(floor(n/2)+1, 3), ∞ for none.
@@ -19,6 +20,9 @@ import { type HubRecord, readHubRecord, writeHubRecord } from './link.ts';
 
 export const TAG_OP = 'saymore/op/1';
 export const TAG_JOIN = 'saymore/join/1';
+export const TAG_RECOVERY_VOTE = 'saymore/recovery-vote/1';
+/// How long a proposed recovery key can gather approvals (pool::RECOVERY_WINDOW_MS).
+export const RECOVERY_WINDOW_MS = 3_600_000;
 
 export const enum Role {
   Device = 0,
@@ -38,7 +42,8 @@ export type OpKind =
   | { t: 'admit'; key: Bytes; expiry: number }
   | { t: 'join'; key: Bytes; admit: Bytes; at: number; byAdmit: Bytes; byKey: Bytes }
   | { t: 'device-box'; key: Bytes }
-  | { t: 'pool-box'; key: Bytes; eph: Bytes; wraps: [Bytes, Bytes][] };
+  | { t: 'pool-box'; key: Bytes; eph: Bytes; wraps: [Bytes, Bytes][] }
+  | { t: 'recovery-change' | 'recovery-reject'; key: Bytes; by: Bytes; proposed: number; votes: [Bytes, Bytes][] };
 
 export interface OpBody {
   pool: Bytes;
@@ -93,6 +98,11 @@ export function encodeOpBody(b: OpBody): Bytes {
     case 'pool-box':
       w.u8(11).fixed(k.key).fixed(k.eph).count(k.wraps.length);
       for (const [d, ct] of k.wraps) w.fixed(d).fixed(ct);
+      break;
+    case 'recovery-change':
+    case 'recovery-reject':
+      w.u8(k.t === 'recovery-change' ? 12 : 13).fixed(k.key).fixed(k.by).u64(k.proposed).count(k.votes.length);
+      for (const [v, s] of k.votes) w.fixed(v).fixed(s);
       break;
   }
   return w.finish();
@@ -151,6 +161,18 @@ export function decodeOpBody(buf: Bytes): OpBody {
       kind = { t: 'pool-box', key, eph, wraps };
       break;
     }
+    case 12:
+    case 13: {
+      const key = r.fixed(32);
+      const by = r.fixed(32);
+      const proposed = r.u64();
+      const votes: [Bytes, Bytes][] = [];
+      const n = r.count();
+      if (n > 64) throw new WireError('votes');
+      for (let i = 0; i < n; i++) votes.push([r.fixed(32), r.fixed(64)]);
+      kind = { t: k === 12 ? 'recovery-change' : 'recovery-reject', key, by, proposed, votes };
+      break;
+    }
     default:
       throw new WireError('op kind');
   }
@@ -186,6 +208,10 @@ export function decodeLog(buf: Bytes): Bytes[] {
 }
 /// Appends ops to a log.
 export const appendLog = (log: Bytes, ...ops: Bytes[]): Bytes => encodeLog([...decodeLog(log), ...ops]);
+
+/// What a device signs to approve or reject a proposed recovery key (pool::recovery_vote).
+export const recoveryVote = (pool: Bytes, key: Bytes, by: Bytes, proposed: number, approve: boolean): Bytes =>
+  new Writer().fixed(pool).fixed(key).fixed(by).u64(proposed).u8(approve ? 1 : 0).finish();
 
 /// What an admit key and a joining key both sign for a join (D33; pool::join_statement).
 export const joinStatement = (pool: Bytes, admit: Bytes, key: Bytes, t: number): Bytes => new Writer().fixed(pool).fixed(admit).fixed(key).u64(t).finish();

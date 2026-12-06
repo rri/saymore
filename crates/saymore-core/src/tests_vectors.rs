@@ -14,7 +14,8 @@ use crate::frame::{self, Frame};
 use crate::link::{Addr, HubRecord, Invite, InviteKind, TAG_INVITE, Ticket};
 use crate::msg::{Content, Message, Roster, TAG_MSG, TAG_ROSTER, dm_id};
 use crate::pool::{
-    Op, OpBody, OpKind, Role, TAG_JOIN, TAG_OP, encode_log, join_statement, pool_id, replay,
+    Op, OpBody, OpKind, Role, TAG_JOIN, TAG_OP, TAG_RECOVERY_VOTE, encode_log, join_statement,
+    pool_id, recovery_vote, replay,
 };
 
 fn hex(b: &[u8]) -> String {
@@ -27,7 +28,8 @@ pub fn render() -> String {
     let sign = |n: u8, tag: &str, body: &[u8]| sk(n).sign(&signing_input(tag, body)).to_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
 
-    // Pool log: genesis, recovery, second device, hub, hub record, suspension.
+    // Pool log: genesis, recovery, second device, hub, hub record, admit, join, admit, suspension,
+    // a recovery change and a rejected one.
     let mut ops: Vec<Op> = Vec::new();
     let add = |ops: &mut Vec<Op>, ts: u64, kind: OpKind, signers: &[u8]| {
         let (pool, prev, seq) = match ops.last() {
@@ -113,6 +115,44 @@ pub fn render() -> String {
         &[1, 2, 8],
     );
     add(&mut ops, 1008, OpKind::Suspend { target: pk(2) }, &[1]);
+    // Recovery changes (round 7): devices 1 and 7 vote now (2 is suspended).
+    let pool = pool_id(&pk(1));
+    let vote = |n: u8, key: u8, by: u8, approve: bool| {
+        (
+            pk(n),
+            sign(
+                n,
+                TAG_RECOVERY_VOTE,
+                &recovery_vote(&pool, &pk(key), &pk(by), 1009, approve),
+            ),
+        )
+    };
+    add(
+        &mut ops,
+        1009,
+        OpKind::ChangeRecovery {
+            key: pk(10),
+            by: pk(1),
+            proposed: 1009,
+            votes: vec![
+                vote(1, 10, 1, true),
+                vote(7, 10, 1, true),
+                vote(10, 10, 1, true),
+            ],
+        },
+        &[1],
+    );
+    add(
+        &mut ops,
+        1010,
+        OpKind::RejectRecovery {
+            key: pk(11),
+            by: pk(7),
+            proposed: 1009,
+            votes: vec![vote(1, 11, 7, false)],
+        },
+        &[1],
+    );
     let st = replay(&ops, 2000).unwrap();
     out.push(("pool_log".into(), hex(&encode_log(&ops))));
     out.push(("pool_state".into(), hex(&st.encode())));
