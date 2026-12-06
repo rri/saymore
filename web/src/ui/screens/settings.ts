@@ -73,7 +73,8 @@ export function devices(): string {
     .map((k) => {
       const h = hex(k.key);
       const mine = A.eq(k.key, A.myPub());
-      const end = mine ? '<span class="this">(this device)</span>' : A.isSuspended(st, k.key) ? '<span class="this">suspended</span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger');
+      // A state is a label (a pill, not a button), in the same column as the Suspend buttons.
+      const end = mine ? '<span class="end"><span class="tag">This device</span></span>' : A.isSuspended(st, k.key) ? '<span class="end"><span class="tag warn">Suspended</span></span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger end');
       // ST4: when it was added (date, time, UTC), then which device.
       return `<li class="row"><span class="row-text"><code class="date">${utcStamp(k.added)}</code><span>${esc(app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`)}</span></span>${end}</li>`;
     })
@@ -85,7 +86,7 @@ export function devices(): string {
     footer: `${btn('Link a new device', 'link-device', '', 'primary')}${devs.length > 1 ? btn('Sync with another device', 'sync') : ''}`,
   });
 }
-const SUSPEND_NOTE = 'When you suspend a lost or stolen device, it can no longer send or receive messages as you. It is automatically removed after 7 days, unless you add it back with a recovery code within that period.';
+const SUSPEND_NOTE = 'When you suspend a lost or stolen device, it can no longer send or receive messages as you. It is automatically removed after 7 days, unless you contest the suspension with a recovery code within that period.';
 
 export function prefs(): string {
   const f = app.fetchSettings;

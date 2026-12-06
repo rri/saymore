@@ -153,7 +153,9 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   (ignoring case, spaces and dashes), else "That doesn't match…"; then the code is set (and, if
   reached from linking, the link screen follows).
 - **ST4 Devices.** S: one row per device: when it was added (date, time, UTC, monospace), then
-  its friendly name, and on the right "(this device)", "suspended" or Suspend; the suspension note when others exist. A: Link
+  its friendly name, and on the right a label, "This device" or "Suspended" (a pill: smaller
+  than a button, no fill, no pointer), or Suspend, all in one column; the suspension note when
+  others exist ("…unless you contest the suspension with a recovery code within that period"). A: Link
   a new device (primary) → recovery code first if none (RC1) → SY1 (link); Sync with another
   device (with two or more devices) → SY1 (sync); Suspend → confirmation with the exact
   consequences → suspended at once; the identity's box key changes (D41).

@@ -142,6 +142,12 @@ button.row { width: 100%; border: none; border-radius: 0; background: none; text
 .bullets > li > :last-child:not(.row-text) { margin-left: auto; flex: none; }
 .date { color: var(--muted); background: none; padding: 0; }
 .this { color: var(--muted); font-size: 0.875rem; }
+/* A state label: a small tinted pill, no border, no pointer, half a button's height, so it never
+   reads as a button. */
+.tag { display: inline-flex; align-items: center; min-height: 1.5rem; padding: 0 var(--s2); border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 0.8125rem; white-space: nowrap; cursor: default; user-select: none; }
+.tag.warn { background: var(--warn-soft); color: var(--fg); }
+/* The end of a row: labels and buttons share one column, centred in it, so they line up. */
+.bullets > li > .end { min-width: 6.5rem; display: inline-flex; justify-content: center; }
 .hub { padding: var(--s3) var(--s4); }
 .ci-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { background: var(--accent); color: var(--accent-fg); border-radius: 999px; font-size: 0.75rem; padding: 0 var(--s2); }
