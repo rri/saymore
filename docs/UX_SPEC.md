@@ -57,7 +57,9 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 - **L1 Opening.** Until the app can show a screen: the icon's constellation, 72px, centred on the
   canvas, turning once every 2.4 s (pulsing instead under reduced motion), appearing after
   0.25 s so a quick start shows nothing. It is in the page itself, so it shows before any script
-  runs; the app keeps it in place while it opens storage and the device's key.
+  runs; the app keeps it in place while it opens storage and the device's key. On iOS, a launch
+  image per screen size, orientation and scheme shows the canvas with the icon in the same place
+  before the page loads; from the home screen the loader shows at once, without the delay.
 - **W1 Welcome.** S: icon, wordmark, tagline; "You were invited. First, set up saymore on this
   device." when opened from an invite. A: "Set up a new identity on this device" (primary) → W2;
   "Link to my existing identity on another device" → J1.

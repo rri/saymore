@@ -101,7 +101,8 @@ npx playwright test -c tests/visual                               # every screen
 ```
 
 After changing the icon (`web/public/icon-app.svg`), `node scripts/gen-icons.mjs` remakes the
-home-screen PNGs. The phone screenshots above come from
+home-screen PNGs and the iOS launch images (and their links in `index.html`); add a new screen
+size to its list when Apple ships one. The phone screenshots above come from
 `README_SHOTS=1 npx playwright test -c tests/visual readme.spec.mjs` (see the file for the
 optional camera video and photo).
 

@@ -9,7 +9,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash, createPrivateKey, sign } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,11 +38,13 @@ const common = { bundle: true, minify: true, target: 'es2022', legalComments: 'n
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/main.ts')], outfile: join(DIST, 'app.js'), format: 'esm', define: { 'globalThis.SAYMORE_VERSION': JSON.stringify(version) } });
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/styles.css')], outfile: join(DIST, 'app.css') });
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/crypto/callworker.ts')], outfile: join(DIST, 'callworker.js'), format: 'iife' });
-for (const f of readdirSync(join(ROOT, 'web/public'))) copyFileSync(join(ROOT, 'web/public', f), join(DIST, f));
+// Folders too (splash/: iOS launch images, which iOS fetches itself; the service worker caches
+// only the top-level files, those the release manifest lists).
+cpSync(join(ROOT, 'web/public'), DIST, { recursive: true });
 // The service worker carries a digest of every other file, so it changes whenever the app does:
 // browsers notice an update only when sw.js itself changes. (Deterministic: no timestamps.)
 const appDigest = createHash('sha256');
-for (const f of readdirSync(DIST).sort()) appDigest.update(f).update(readFileSync(join(DIST, f)));
+for (const f of readdirSync(DIST).filter((f) => statSync(join(DIST, f)).isFile()).sort()) appDigest.update(f).update(readFileSync(join(DIST, f)));
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/sw.ts')], outfile: join(DIST, 'sw.js'), format: 'iife', define: { RELEASE_PUB: JSON.stringify(releasePub), RELEASE_ID: JSON.stringify(appDigest.digest('hex').slice(0, 16)) } });
 
 // ---- release manifest -----------------------------------------------------------------------

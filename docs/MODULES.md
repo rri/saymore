@@ -103,7 +103,7 @@ cycles at load time.
 | `ui/screens/sync` | The guided sync card | e2e `fetch`, visual | SY1 |
 | `ui/app` | Which screen, actions, after-render work, the persistent file input | e2e | — |
 | `styles.css` | The look | visual (layout, touch sizes, contrast light and dark) | P1, P2, P9, F5 |
-| `web/public` | The page, the install manifest and home-screen icons (`scripts/gen-icons.mjs`) | unit `icons` | — |
+| `web/public` | The page with its loader, the install manifest, home-screen icons and iOS launch images (`scripts/gen-icons.mjs`) | unit `icons` | — |
 | `main`, `sw` | Boot (link out of the address bar); verified updates | e2e `sw`, `spec` | T26, T30, T32, R7 |
 
 ## Equivalence with the previous implementation

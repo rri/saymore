@@ -104,6 +104,9 @@ button.icon:hover:not(:disabled), button.icon:active:not(:disabled) { background
 @keyframes boot-turn { to { transform: rotate(1turn); } }
 @keyframes boot-pulse { to { opacity: 0.4; } }
 @media (prefers-reduced-motion: reduce) { .boot svg { animation: boot-in 0.3s ease-out 0.25s backwards, boot-pulse 1.2s ease-in-out 0.55s infinite alternate; } }
+/* From the home screen the launch image already shows the icon in this place: no fade in. */
+@media (display-mode: standalone) { .boot svg { animation: boot-turn 2.4s linear infinite; } }
+@media (display-mode: standalone) and (prefers-reduced-motion: reduce) { .boot svg { animation: boot-pulse 1.2s ease-in-out infinite alternate; } }
 
 /* ---- the screen: a bar, a scrolling body, a footer of actions ---- */
 .app { height: 100%; max-width: var(--column); margin: 0 auto; overflow-x: clip; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--bg); border-inline: var(--line-w) solid var(--line); }

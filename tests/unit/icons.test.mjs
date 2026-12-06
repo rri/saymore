@@ -2,7 +2,7 @@
 // Home-screen icons (the manifest's and the apple-touch-icon): each PNG exists, has the size it
 // claims, and actually shows the icon, rather than nothing or a placeholder. Full-bleed icons
 // (iOS, maskable) must be opaque to the corners, or the home screen shows black or white corners.
-// The loader in index.html is the icon too.
+// The loader in index.html is the icon too, and the iOS launch images show it in the same place.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -71,4 +71,30 @@ test('the page shows the loader, drawn from the icon, before any script runs', (
   // The same constellation as the icon (and as ui/frame.ts LOADER, which takes over from it).
   const shapes = (svg) => [...svg.matchAll(/<(path|circle) ([^>]*?)\/?>/g)].map((m) => m[2].replace(/(fill|stroke)="url\(#\w+\)"/g, '$1="grad"'));
   assert.deepEqual(shapes(loader), shapes(readFileSync(join(PUB, 'icon.svg'), 'utf8')));
+});
+
+test('iOS launch images: every screen in both orientations and schemes, the icon where the loader shows it', () => {
+  const html = readFileSync(join(PUB, 'index.html'), 'utf8');
+  const [light, dark] = [...readFileSync(join(import.meta.dirname, '../../web/src/styles.css'), 'utf8').matchAll(/--canvas: #([0-9a-f]{6});/g)].map((m) => m[1].match(/../g).map((h) => parseInt(h, 16)));
+  const canvas = { light, dark };
+  const links = [...html.matchAll(/<link rel="apple-touch-startup-image" href="([^"]+)" media="\(device-width: (\d+)px\) and \(device-height: (\d+)px\) and \(-webkit-device-pixel-ratio: (\d)\) and \(orientation: (\w+)\) and \(prefers-color-scheme: (\w+)\)">/g)];
+  assert.ok(links.length >= 40, `launch images linked: ${links.length}`);
+  assert.equal(links.length, (html.match(/apple-touch-startup-image/g) ?? []).length, 'every launch image link has the expected form');
+  const seen = new Set(links.map((m) => m.slice(2).join(' ')));
+  for (const m of links) {
+    const [, src, w, h, dpr, orientation, scheme] = m;
+    for (const o of ['portrait', 'landscape']) for (const s of ['light', 'dark']) assert.ok(seen.has([w, h, dpr, o, s].join(' ')), `${w}x${h}@${dpr}: no ${o} ${s} image`);
+    const img = decode(readFileSync(join(PUB, src)));
+    const [vw, vh] = orientation === 'portrait' ? [+w, +h] : [+h, +w];
+    assert.deepEqual([img.w, img.h], [vw * dpr, vh * dpr], `${src}: size`);
+    const bg = canvas[scheme];
+    const isBg = (x, y) => img.px(x, y).slice(0, 3).every((v, i) => Math.abs(v - bg[i]) <= 2);
+    for (const [x, y] of [[0, 0], [img.w - 1, img.h - 1]]) assert.ok(isBg(x, y), `${src}: the background isn't the ${scheme} canvas`);
+    // The icon: 72 CSS px across (the art spans 57), centred, as the loader draws it.
+    let [x0, x1, y0, y1] = [Infinity, -1, Infinity, -1];
+    const r = 48 * dpr, cx = img.w >> 1, cy = img.h >> 1;
+    for (let y = cy - r; y <= cy + r; y += 1) for (let x = cx - r; x <= cx + r; x += 1) if (!isBg(x, y)) [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x), Math.min(y0, y), Math.max(y1, y)];
+    assert.ok(Math.abs((x1 - x0) / dpr - 57) <= 2, `${src}: icon ${((x1 - x0) / dpr).toFixed(1)} CSS px wide`);
+    assert.ok(Math.abs((x0 + x1) / 2 - cx) / dpr <= 6 && Math.abs((y0 + y1) / 2 - cy) / dpr <= 6, `${src}: the icon isn't centred`);
+  }
 });
