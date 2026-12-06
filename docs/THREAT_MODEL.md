@@ -50,7 +50,7 @@ matters), **O** open (tracked in PLAN §16).
 | ID | Threat | Status | Mitigation | Test |
 |---|---|---|---|---|
 | T1 | A hub or its disk reads messages or attachments (AC2) | M | Content and attachments sealed on devices (AES-256-GCM, D41); hubs refuse plaintext content | core `hubs_accept_only_sealed_content`; e2e flow/share |
-| T2 | A hub reads call media through its SFU (AC2) | M | Every frame sealed per sender (D46); browsers that can't encrypt frames don't call | unit `callcrypt`; e2e flow (frames sealed and opened) |
+| T2 | Someone on the path reads call media (AC2) | M | Calls are direct between devices only (round 8: no hub relays media); every frame is still sealed per sender (D46), and browsers that can't encrypt frames don't call | unit `callcrypt`; e2e flow (frames sealed and opened, sound and video both ways) |
 | T3 | A hub changes call signalling (swaps the DTLS fingerprint of a "direct" call) to intercept it (AC2) | M | Call signals sealed and authenticated under the conversation key, bound to sender and recipient devices | e2e flow (direct call through sealed signals) |
 | T4 | A hub replays sealed call frames (AC2) | M | Per-sender replay window on frame counters | unit `callcrypt` (replay) |
 | T5 | A suspended or stolen device reads what's sent afterwards (AC5) | M | Hubs stop serving it at once; the identity takes a new pool box key it never gets; channels re-key at the next message | e2e fetch (message after suspension) |

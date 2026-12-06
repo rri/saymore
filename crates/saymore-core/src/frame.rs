@@ -43,14 +43,9 @@ pub const ISSUE: u8 = 11;
 pub const PAIR: u8 = 12;
 /// `[setting, value]...`: read or change hub settings (owner pool only).
 pub const ADMIN: u8 = 13;
-/// `[conv, sdp offer]`: join a call through this hub (SFU).
-pub const CALL_JOIN: u8 = 14;
-/// `[conv]`
-pub const CALL_LEAVE: u8 = 15;
-/// `[conv, sdp answer]`: the answer to a renegotiation offer from the hub.
-pub const CALL_ANSWER: u8 = 16;
 /// `[]`: keepalive; the hub answers `PONG`. A device that hears nothing reconnects (a hub
 /// that restarted has no session for it, though ICE still answers).
+// 14–16 and 112–113 were the hub's call relay, removed in round 8 (calls are direct only).
 pub const PING: u8 = 17;
 /// `[peer pool log]`: carry the 1:1 conversation with this pool too (own devices only). A
 /// conversation's hub learns of it this way, so both people's hubs carry it (D8) and take the
@@ -89,10 +84,6 @@ pub const CONV: u8 = 109;
 pub const REDEEMED: u8 = 110;
 /// `[setting, value]...`
 pub const ADMIN_STATE: u8 = 111;
-/// `[conv, sdp]`: an SDP offer or answer for the call connection.
-pub const CALL_SDP: u8 = 112;
-/// `[conv, participants...]`
-pub const CALL_STATE: u8 = 113;
 /// `[]`
 pub const PONG: u8 = 114;
 

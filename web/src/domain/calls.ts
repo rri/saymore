@@ -1,33 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Module domain/calls — voice and video calls (UX §3.5, D2, D46).
+// Module domain/calls — voice and video calls (UX §3.5, D2, D46; round 8).
 //
 // Spec:
 // - Every frame is sealed per sender (crypto/callframes) in a worker (RTCRtpScriptTransform) or
 //   on this thread (encoded streams); a browser with neither refuses to call (CA1).
-// - Signals (offers, answers, "calling", fallback) travel through a hub sealed and
-//   authenticated under the conversation key, bound to the sender and recipient devices; a
-//   signal that doesn't open is ignored (THREAT T3).
-// - 1:1: the caller offers a direct path to each of the peer's devices; if it isn't up within
-//   12 s, both move to the hub's SFU. Channels go straight to the SFU and ring every member
-//   device. No ICE servers: hosts have public IPv6 (D3, D4).
-// - An incoming call appears as a banner until joined or dismissed; a dropped hub ends a call
-//   through it. Frame keys refresh when participants change.
-// Tests: tests/unit/callcrypt.test.mjs, tests/e2e/flow.spec.mjs, tests/e2e/spec.spec.mjs.
+// - Calls are direct between devices only (round 8: no hub relays media): 1:1, or in a channel a
+//   mesh of up to MAX_PARTY people, each connected to each. No ICE servers: devices reach each
+//   other over IPv6 host candidates (D3, D4).
+// - A call is one `id`: the message id of its record in the conversation (a sealed `call`
+//   message, which also rings devices that aren't open, through a push). Signals for it travel
+//   sealed under the conversation key through every hub of the conversation (T3):
+//   ring (caller → the other members' devices), accept (a device answers, with its offer),
+//   answer, peers (the caller tells a newcomer who else is in), offer (a newcomer to each of
+//   them), decline, cancel (the caller stopped ringing: it hung up, or nobody answered within
+//   RING_MS; `answered` when another device of the same person took it), leave (hung up).
+// - A ring shows until accepted, declined, cancelled, or RING_MS + 5 s old. A call record that
+//   this person never answered is a missed call (UX CA4).
+// - A participant whose connection fails is dropped; a 1:1 call ends when the other side leaves
+//   or drops; the caller of a 1:1 call nobody answered hears "didn't answer". An answered call
+//   that doesn't connect within CONNECT_MS ends ("couldn't connect"); one the caller hung up on
+//   while it connected ends at once.
+// Tests: tests/unit/callcrypt.test.mjs, tests/e2e/flow.spec.mjs (audio and video, both ways;
+// ring, cancel, missed), tests/e2e/spec.spec.mjs.
 
 import { type FrameKeys, type Stats, frameTransform } from '../crypto/callframes.ts';
 import { type Bytes, hex, unhex } from '../lib/bytes.ts';
-import type { HubConn } from '../net/hubconn.ts';
 import { convHubs } from '../net/hubs.ts';
-import { handle } from '../net/router.ts';
-import type { Frame } from '../proto/frame.ts';
-import * as F from '../proto/frames.ts';
 import { Role, isSuspended } from '../proto/pool.ts';
-import { myPool, myPub } from './identity.ts';
+import * as db from '../store/db.ts';
 import { send } from './convs.ts';
+import { myPool, myPub } from './identity.ts';
 import { callKeys } from './keyring.ts';
-import { onSignal, sendSignal as signal } from './signals.ts';
-import { ownTickets } from './pool.ts';
-import { type Conv, app, changed, on } from './state.ts';
+import { onSignal, sendSignal } from './signals.ts';
+import { type Conv, app, changed, notify, on } from './state.ts';
+
+/// The most people in a call: each phone sends its video to every other.
+export const MAX_PARTY = 4;
+/// How long a call rings.
+export const RING_MS = 45_000;
+/// How long an answered call may take to connect.
+export const CONNECT_MS = 20_000;
 
 /// How this browser encrypts call frames (D46), or null if it can't: then there is no call.
 type CallMode = 'script' | 'streams';
@@ -40,40 +52,35 @@ function callMode(): CallMode | null {
 
 export const callsSupported = (): boolean => callMode() !== null;
 
-export async function startCall(convId: string, video: boolean): Promise<void> {
-  const conv = app.convs.get(convId)!;
-  if (!callMode()) throw new Error('This browser can’t encrypt calls, so saymore doesn’t make calls in it. Use a current version of Chrome, Firefox or Safari.');
-  const hub = callHub(conv);
-  if (!hub) throw new Error('No hub for this conversation is online.');
-  const incoming = app.incomingCalls.get(convId);
-  app.incomingCalls.delete(convId);
-  const local = await navigator.mediaDevices.getUserMedia({ audio: true, video });
-  // Starting a call (not answering one) records it in the conversation; the record also rings
-  // members' devices that aren't open, through their hubs' pushes (round 7).
-  if (!incoming) void send(convId, { t: 'call', video }).catch(() => undefined);
-  // 1:1 calls try a direct path first (D2); the hub only helps the two devices find each other.
-  if (conv.kind === 1 && incoming?.offer && incoming.fromKey) return answerDirect(conv, hub, local, video, incoming.fromKey, incoming.offer);
-  if (conv.kind === 1 && !incoming) return offerDirect(conv, hub, local, video);
-  await joinSfu(conv, hub, local, video);
+// ---- who and how ------------------------------------------------------------------------------
+
+/// The active devices of a pool.
+const devicesOf = (pool: string): Bytes[] => {
+  const st = app.pools.get(pool)?.st;
+  return (st?.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(st!, k.key)).map((k) => k.key);
+};
+/// Every member device of a conversation, this one included: the possible senders of frames.
+const memberDevices = (conv: Conv): Bytes[] => conv.members.flatMap(devicesOf);
+/// The devices a call rings: the other members'.
+const ringTargets = (conv: Conv): Bytes[] => conv.members.filter((p) => p !== myPool()).flatMap(devicesOf);
+
+/// Sends a call signal to a device through every hub of the conversation: whichever it is on.
+function signal(conv: Conv, to: Bytes, kind: string, body: Record<string, unknown>): void {
+  for (const h of convHubs(conv)) sendSignal(h, to, kind, { conv: conv.id, ...body });
 }
 
-function callHub(conv: Conv): HubConn | undefined {
-  const own = new Set(ownTickets().map((t) => hex(t.hub)));
-  return convHubs(conv).sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)))[0];
+/// What the camera and microphone give: a portrait picture on a phone held upright (a landscape
+/// request comes out sideways there), echo cancelled.
+function media(video: boolean): Promise<MediaStream> {
+  const portrait = typeof innerHeight === 'number' && innerHeight > innerWidth;
+  const picture = { facingMode: 'user', width: { ideal: portrait ? 720 : 1280 }, height: { ideal: portrait ? 1280 : 720 } };
+  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? picture : false });
 }
 
-/// Every member device of a conversation, this one included: the possible senders of a call.
-const memberDevices = (conv: Conv): Bytes[] =>
-  conv.members.flatMap((p) => {
-    const st = app.pools.get(p)?.st;
-    return (st?.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(st!, k.key)).map((k) => k.key);
-  });
+// ---- frame encryption (D46) -------------------------------------------------------------------
 
-// The frame transform (D46): in a worker with RTCRtpScriptTransform, else on this thread.
 let callWorker: Worker | null = null;
-
 let frameKeys: FrameKeys = { send: null, recv: new Map() };
-
 const mainStats: Stats = { sealed: 0, opened: 0, dropped: 0 };
 
 async function refreshCallKeys(conv: Conv): Promise<void> {
@@ -81,16 +88,14 @@ async function refreshCallKeys(conv: Conv): Promise<void> {
   callWorker?.postMessage({ t: 'keys', keys: frameKeys });
 }
 
-function encryptMedia(pc: RTCPeerConnection, part: RTCRtpSender | RTCRtpReceiver, dir: 'send' | 'recv', kind: 'audio' | 'video'): void {
-  const mode = callMode();
-  if (mode === 'script') {
+function encryptMedia(part: RTCRtpSender | RTCRtpReceiver, dir: 'send' | 'recv', kind: 'audio' | 'video'): void {
+  if (callMode() === 'script') {
     const T = (globalThis as unknown as { RTCRtpScriptTransform: new (w: Worker, o: unknown) => unknown }).RTCRtpScriptTransform;
     (part as unknown as { transform: unknown }).transform = new T(callWorker!, { dir, kind });
   } else {
     const s = (part as unknown as { createEncodedStreams(): { readable: ReadableStream; writable: WritableStream } }).createEncodedStreams();
     void s.readable.pipeThrough(frameTransform(dir, kind, () => frameKeys, mainStats)).pipeTo(s.writable);
   }
-  void pc;
 }
 
 /// What the call's frame transform did (for tests and diagnostics).
@@ -110,68 +115,60 @@ export function callStats(): Promise<Stats> {
   });
 }
 
-/// Calls use no ICE servers: hubs and devices have public IPv6 addresses, so host candidates are
-/// enough (D3, D4). Every frame is sealed before it leaves (D46).
-async function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<RTCPeerConnection> {
-  const mode = callMode();
-  if (mode === 'script' && !callWorker) callWorker = new Worker('callworker.js');
-  await refreshCallKeys(conv);
-  const pc = new RTCPeerConnection({ iceServers: [], ...(mode === 'streams' ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
-  for (const tr of local.getTracks()) encryptMedia(pc, pc.addTrack(tr, local), 'send', tr.kind as 'audio' | 'video');
-  app.call = { conv: conv.id, hub: hub.key, pc, local, remote: new Map(), participants: [], video };
+// ---- answered calls (missed calls are the rest) -------------------------------------------------
+
+let answered = new Set<string>();
+on('load', async () => {
+  answered = new Set((await db.get<string[]>('kv', 'answered-calls')) ?? []);
+});
+function markAnswered(id: string): void {
+  if (answered.has(id)) return;
+  answered.add(id);
+  void db.put('kv', 'answered-calls', [...answered].slice(-500));
+}
+/// Whether this person took a call (a call record from someone else not answered is missed).
+export const wasAnswered = (id: string): boolean => answered.has(id);
+
+// ---- the call -----------------------------------------------------------------------------------
+
+type Call = NonNullable<typeof app.call>;
+type Peer = Call['peers'] extends Map<string, infer P> ? P : never;
+
+const ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function newPeer(call: Call, conv: Conv, device: Bytes, pool: string): RTCPeerConnection {
+  const pc = new RTCPeerConnection({ iceServers: [], ...(callMode() === 'streams' ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
+  for (const tr of call.local.getTracks()) encryptMedia(pc.addTrack(tr, call.local), 'send', tr.kind as 'audio' | 'video');
+  const peer: Peer = { pc, stream: null, pool, state: 'connecting' };
+  call.peers.set(hex(device), peer);
   pc.ontrack = (e) => {
-    encryptMedia(pc, e.receiver, 'recv', e.track.kind as 'audio' | 'video');
-    const s = e.streams[0] ?? new MediaStream([e.track]);
-    app.call?.remote.set(s.id, s);
-    e.track.onended = () => {
-      app.call?.remote.delete(s.id);
-      changed();
-    };
+    encryptMedia(e.receiver, 'recv', e.track.kind as 'audio' | 'video');
+    peer.stream = e.streams[0] ?? peer.stream ?? new MediaStream();
+    if (!peer.stream.getTracks().includes(e.track)) peer.stream.addTrack(e.track);
     changed();
   };
-  changed();
+  pc.onconnectionstatechange = () => {
+    if (app.call !== call) return;
+    if (pc.connectionState === 'connected') {
+      peer.state = 'connected';
+      call.connectedAt ??= Date.now();
+    } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      dropPeer(call, conv, hex(device));
+      return;
+    }
+    changed();
+  };
   return pc;
 }
 
-const peerDeviceKeys = (conv: Conv): Bytes[] =>
-  conv.members.filter((m) => m !== myPool()).flatMap((p) => (app.pools.get(p)?.st.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(app.pools.get(p)!.st, k.key)).map((k) => k.key));
-
-
-async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
-  const pc = await newCallPc(conv, hub, local, video);
-  await pc.setLocalDescription(await pc.createOffer());
-  await waitIce(pc);
-  for (const k of peerDeviceKeys(conv)) signal(hub, k, 'dcall', { conv: conv.id, sdp: pc.localDescription!.sdp, video });
-  // If no direct path comes up, both sides move to the hub's SFU.
-  setTimeout(() => {
-    const call = app.call;
-    if (call && call.pc === pc && pc.connectionState !== 'connected') {
-      const peer = call.direct?.peer;
-      if (peer) signal(hub, peer, 'dfallback', { conv: conv.id });
-      else for (const k of peerDeviceKeys(conv)) signal(hub, k, 'call', { conv: conv.id, video });
-      pc.close();
-      void joinSfu(conv, hub, local, video);
-    }
-  }, 12_000);
-}
-
-async function answerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, from: Bytes, offer: string): Promise<void> {
-  const pc = await newCallPc(conv, hub, local, video);
-  app.call!.direct = { peer: from };
-  await pc.setRemoteDescription({ type: 'offer', sdp: offer });
-  await pc.setLocalDescription(await pc.createAnswer());
-  await waitIce(pc);
-  signal(hub, from, 'danswer', { conv: conv.id, sdp: pc.localDescription!.sdp });
-  app.call!.participants = [hex(myPub()), hex(from)];
-  changed();
-}
-
-async function joinSfu(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
-  const pc = await newCallPc(conv, hub, local, video);
-  await pc.setLocalDescription(await pc.createOffer());
-  await waitIce(pc);
-  hub.send({ t: F.CALL_JOIN, vals: [unhex(conv.id), new TextEncoder().encode(pc.localDescription!.sdp)] });
-  if (conv.kind === 2) for (const k of peerDeviceKeys(conv)) signal(hub, k, 'call', { conv: conv.id, video });
+function dropPeer(call: Call, conv: Conv, device: string): void {
+  const p = call.peers.get(device);
+  if (!p) return;
+  p.pc.close();
+  call.peers.delete(device);
+  // A 1:1 call is over when the other side is gone; a channel call goes on.
+  if (conv.kind === 1 || (call.peers.size === 0 && !call.ringing)) endCall(false);
+  else changed();
 }
 
 function waitIce(pc: RTCPeerConnection): Promise<void> {
@@ -187,27 +184,212 @@ function waitIce(pc: RTCPeerConnection): Promise<void> {
   });
 }
 
-async function onCallSdp(c: HubConn, f: Frame): Promise<void> {
-  const call = app.call;
-  if (!call || call.direct || call.hub !== c.key || hex(f.vals[0] as Bytes) !== call.conv) return;
-  const sdp = new TextDecoder().decode(f.vals[1] as Bytes);
-  if (call.pc.signalingState === 'have-local-offer') {
-    await call.pc.setRemoteDescription({ type: 'answer', sdp });
-  } else {
-    // A renegotiation offer from the hub (someone's tracks were added).
-    await call.pc.setRemoteDescription({ type: 'offer', sdp });
-    await call.pc.setLocalDescription(await call.pc.createAnswer());
-    c.send({ t: F.CALL_ANSWER, vals: [unhex(call.conv), new TextEncoder().encode(call.pc.localDescription!.sdp)] });
+async function prepare(conv: Conv, video: boolean): Promise<MediaStream> {
+  if (!callMode()) throw new Error('This browser can’t encrypt calls, so saymore doesn’t make calls in it. Use a current version of Chrome, Firefox or Safari.');
+  if (!convHubs(conv).length) throw new Error('No hub for this conversation is online.');
+  if (app.call) endCall();
+  if (callMode() === 'script' && !callWorker) callWorker = new Worker('callworker.js');
+  await refreshCallKeys(conv);
+  return media(video);
+}
+
+/// Starts a call, or answers the one ringing in this conversation.
+export async function startCall(convId: string, video: boolean): Promise<void> {
+  if (app.incomingCalls.has(convId)) return acceptCall(convId);
+  const conv = app.convs.get(convId)!;
+  const local = await prepare(conv, video);
+  const rec = await send(convId, { t: 'call', video });
+  const call: Call = { id: rec.id, conv: convId, video, local, peers: new Map(), outgoing: true, ringing: true, started: Date.now() };
+  app.call = call;
+  for (const k of ringTargets(conv)) signal(conv, k, 'ring', { id: call.id, video });
+  // Nobody answers: stop ringing. In a 1:1 the call is over.
+  ringTimers.set(
+    call.id,
+    setTimeout(() => {
+      if (app.call !== call || !call.ringing) return;
+      stopRinging(call, conv);
+      if (call.peers.size === 0) {
+        endCall(false);
+        if (conv.kind === 1) notify(`${peerName(conv)} didn’t answer.`);
+      }
+    }, RING_MS),
+  );
+  changed();
+}
+
+/// Answers the call ringing in a conversation: this device offers a connection to the caller.
+async function acceptCall(convId: string): Promise<void> {
+  const inc = app.incomingCalls.get(convId)!;
+  const conv = app.convs.get(convId)!;
+  const local = await prepare(conv, inc.video);
+  app.incomingCalls.delete(convId);
+  markAnswered(inc.id);
+  const call: Call = { id: inc.id, conv: convId, video: inc.video, local, peers: new Map(), outgoing: false, ringing: false, started: Date.now() };
+  app.call = call;
+  const pc = newPeer(call, conv, inc.fromKey, inc.from);
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitIce(pc);
+  signal(conv, inc.fromKey, 'accept', { id: call.id, sdp: pc.localDescription!.sdp });
+  // Never left waiting: a call that doesn't connect soon ends, and says so.
+  setTimeout(() => {
+    if (app.call === call && !call.connectedAt) {
+      endCall();
+      notify('The call couldn’t connect.', 'error');
+    }
+  }, CONNECT_MS);
+  changed();
+}
+
+/// Turns a ringing call away (this person's choice); a 1:1 caller hears it.
+export function declineCall(convId: string): void {
+  const inc = app.incomingCalls.get(convId);
+  const conv = app.convs.get(convId);
+  app.incomingCalls.delete(convId);
+  if (inc && conv) signal(conv, inc.fromKey, 'decline', { id: inc.id });
+  changed();
+}
+
+function stopRinging(call: Call, conv: Conv, answeredBy?: string): void {
+  if (!call.ringing) return;
+  call.ringing = false;
+  clearTimeout(ringTimers.get(call.id));
+  ringTimers.delete(call.id);
+  for (const k of ringTargets(conv)) {
+    const d = hex(k);
+    if (call.peers.has(d)) continue;
+    // The others of the person who answered: answered elsewhere, not missed.
+    const pool = conv.members.find((p) => devicesOf(p).some((x) => hex(x) === d));
+    signal(conv, k, 'cancel', { id: call.id, answered: !!answeredBy && pool === answeredBy });
   }
 }
 
-function onCallState(f: Frame): void {
-  if (!app.call || app.call.direct || hex(f.vals[0] as Bytes) !== app.call.conv) return;
-  app.call.participants = f.vals.slice(1).map((v) => hex(v as Bytes));
-  // Someone joined: their devices' keys may be new (a device linked since the call began).
-  const conv = app.convs.get(app.call.conv);
-  if (conv) void refreshCallKeys(conv);
+/// Hangs up (or stops ringing): everyone in it hears so.
+export function endCall(byUser = true): void {
+  const call = app.call;
+  if (!call) return;
+  app.call = null;
+  const conv = app.convs.get(call.conv);
+  if (conv) {
+    stopRinging(call, conv);
+    if (byUser) for (const d of call.peers.keys()) signal(conv, unhex(d), 'leave', { id: call.id });
+  }
+  for (const p of call.peers.values()) p.pc.close();
+  for (const t of call.local.getTracks()) t.stop();
   changed();
+}
+
+const peerName = (conv: Conv): string => {
+  const c = conv.peer ? app.contacts.get(conv.peer) : undefined;
+  return c?.name ?? 'They';
+};
+
+// ---- signals ----------------------------------------------------------------------------------
+
+type Body = { conv: string; id?: string; sdp?: string; video?: boolean; devices?: string[]; answered?: boolean };
+
+async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: Conv, b: Body): Promise<void> {
+  if (typeof b.id !== 'string') return;
+  const call = app.call?.id === b.id ? app.call : null;
+  const device = hex(from);
+  switch (kind) {
+    case 'ring': {
+      if (call || fromPool === myPool() || app.incomingCalls.get(conv.id)?.id === b.id) return;
+      app.incomingCalls.set(conv.id, { id: b.id, from: fromPool, fromKey: from, ts: Date.now(), video: b.video !== false });
+      // A ring that loses its cancel (the caller's network gone) still stops.
+      setTimeout(() => {
+        if (app.incomingCalls.get(conv.id)?.id === b.id) {
+          app.incomingCalls.delete(conv.id);
+          changed();
+        }
+      }, RING_MS + 5000);
+      changed();
+      if (answering?.conv === conv.id && Date.now() < answering.until) void answerNow(conv.id);
+      return;
+    }
+    case 'cancel': {
+      // Hung up while this device was still connecting to it: over.
+      if (call && !call.outgoing && !call.connectedAt) return endCall(false);
+      if (app.incomingCalls.get(conv.id)?.id !== b.id) return;
+      app.incomingCalls.delete(conv.id);
+      if (b.answered) markAnswered(b.id);
+      void closeRingNotification(conv.id);
+      changed();
+      return;
+    }
+    case 'accept': {
+      // Answered after the caller hung up: tell the device, so it doesn't wait.
+      if (!call) return signal(conv, from, 'leave', { id: b.id });
+      if (!call.outgoing || !b.sdp || call.peers.has(device)) return;
+      if (call.peers.size >= MAX_PARTY - 1) {
+        signal(conv, from, 'leave', { id: call.id });
+        return;
+      }
+      const others = [...call.peers.keys()];
+      const pc = newPeer(call, conv, from, fromPool);
+      // A 1:1 call is taken: stop ringing (the person's other devices hear it was answered; this
+      // one, now a peer, hears nothing).
+      if (conv.kind === 1) stopRinging(call, conv, fromPool);
+      await refreshCallKeys(conv);
+      await pc.setRemoteDescription({ type: 'offer', sdp: b.sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await waitIce(pc);
+      signal(conv, from, 'answer', { id: call.id, sdp: pc.localDescription!.sdp });
+      if (others.length) signal(conv, from, 'peers', { id: call.id, devices: others });
+      changed();
+      return;
+    }
+    case 'offer': {
+      if (!call || !b.sdp || call.peers.has(device) || call.peers.size >= MAX_PARTY - 1) return;
+      const pc = newPeer(call, conv, from, fromPool);
+      await refreshCallKeys(conv);
+      await pc.setRemoteDescription({ type: 'offer', sdp: b.sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await waitIce(pc);
+      signal(conv, from, 'answer', { id: call.id, sdp: pc.localDescription!.sdp });
+      changed();
+      return;
+    }
+    case 'answer': {
+      const pc = call?.peers.get(device)?.pc;
+      if (pc?.signalingState === 'have-local-offer' && b.sdp) await pc.setRemoteDescription({ type: 'answer', sdp: b.sdp });
+      return;
+    }
+    case 'peers': {
+      // A newcomer connects to everyone already in (a mesh).
+      if (!call) return;
+      for (const d of (b.devices ?? []).slice(0, MAX_PARTY - 2)) {
+        if (!/^[0-9a-f]{64}$/.test(d) || call.peers.has(d) || d === hex(myPub())) continue;
+        const pool = conv.members.find((p) => devicesOf(p).some((x) => hex(x) === d));
+        if (!pool) continue;
+        const pc = newPeer(call, conv, unhex(d), pool);
+        await pc.setLocalDescription(await pc.createOffer());
+        await waitIce(pc);
+        signal(conv, unhex(d), 'offer', { id: call.id, sdp: pc.localDescription!.sdp });
+      }
+      return;
+    }
+    case 'decline': {
+      if (!call?.outgoing || conv.kind !== 1 || call.peers.size) return;
+      endCall(false);
+      notify(`${peerName(conv)} declined the call.`);
+      return;
+    }
+    case 'leave': {
+      if (call) dropPeer(call, conv, device);
+      return;
+    }
+  }
+}
+
+/// The system's ringing notification for a call that stopped (it was pushed while saymore was
+/// closed).
+async function closeRingNotification(conv: string): Promise<void> {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    for (const n of (await reg?.getNotifications({ tag: `call:${conv}` })) ?? []) n.close();
+  } catch {
+    /* no notifications here */
+  }
 }
 
 /// Answer from a notification (round 7): join the conversation's call when its ring arrives,
@@ -222,47 +404,5 @@ function answerNow(conv: string): Promise<void> {
   return startCall(conv, app.incomingCalls.get(conv)?.video !== false).catch(() => undefined);
 }
 
-async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: Conv, body: { conv: string; sdp?: string; video?: boolean }, c: HubConn): Promise<void> {
-  if (kind === 'call' || kind === 'dcall') {
-    if (app.call?.conv === conv.id) return;
-    app.incomingCalls.set(conv.id, { from: fromPool, ts: Date.now(), fromKey: from, offer: kind === 'dcall' ? body.sdp : undefined, video: body.video });
-    changed();
-    if (answering?.conv === conv.id && Date.now() < answering.until) void answerNow(conv.id);
-  } else if (kind === 'danswer') {
-    const call = app.call;
-    if (call && call.conv === conv.id && !call.direct && call.pc.signalingState === 'have-local-offer') {
-      call.direct = { peer: from };
-      call.participants = [hex(myPub()), hex(from)];
-      void call.pc.setRemoteDescription({ type: 'answer', sdp: body.sdp! });
-      changed();
-    }
-  } else if (kind === 'dfallback') {
-    const call = app.call;
-    if (call && call.conv === conv.id && call.direct) {
-      const { local, video } = call;
-      call.pc.close();
-      const hub = app.hubs.get(call.hub) ?? c;
-      void joinSfu(conv, hub, local, video);
-    }
-  }
-}
-
-export function endCall(): void {
-  const call = app.call;
-  if (!call) return;
-  for (const t of call.local.getTracks()) t.stop();
-  call.pc.close();
-  if (!call.direct) app.hubs.get(call.hub)?.send({ t: F.CALL_LEAVE, vals: [unhex(call.conv)] });
-  app.call = null;
-  changed();
-}
-
-// ---- events and frames -------------------------------------------------------------------------
-
-on('hub-closed', (c: HubConn) => {
-  if (app.call?.hub === c.key) endCall();
-});
-for (const kind of ['call', 'dcall', 'danswer', 'dfallback'])
-  onSignal(kind, (c, from, fromPool, conv, body) => onCallSignal(kind, from, fromPool, conv, body as { conv: string; sdp?: string; video?: boolean }, c));
-handle(F.CALL_SDP, (c, f) => onCallSdp(c, f));
-handle(F.CALL_STATE, (_c, f) => onCallState(f));
+for (const kind of ['ring', 'cancel', 'accept', 'offer', 'answer', 'peers', 'decline', 'leave'])
+  onSignal(kind, (_c, from, fromPool, conv, body) => onCallSignal(kind, from, fromPool, conv, body as Body));

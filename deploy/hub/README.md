@@ -62,7 +62,6 @@ matches the release manifest signed by the saymore release key built into the bi
 |---|---|
 | `retention_days` | Delete messages older than this (default: keep forever) |
 | `max_attachment_mb` | Largest attachment this hub accepts (default 100) |
-| `upload_mbps` | Upload bandwidth, which sets the call size cap (default 20) |
 | `auto_update` | `off` to stop automatic updates |
 | `guest_quota_mb` | Space each pool you share this hub with may use (default 1024) |
 | `max_sessions` | Most connections at once (default 512) |

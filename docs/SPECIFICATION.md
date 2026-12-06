@@ -267,10 +267,14 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   that haven't voted. A push service answering 404 or 410 drops the subscription.
 - **Attachments** are uploaded in 64 KiB chunks and checked against their BLAKE3 hash when
   complete; downloads are checked again by the device.
-- **Calls:** 1:1 calls first try a direct device-to-device connection over IPv6 host candidates
-  (no STUN), with the offer/answer relayed with `SIGNAL`; otherwise,
-  and for channels, each device opens a call connection to the hub's SFU (`CALL_JOIN`, then
-  renegotiation through `CALL_SDP`/`CALL_ANSWER`) on the same UDP port.
+- **Calls (round 8):** direct device-to-device only, over IPv6 host candidates (no STUN, no relay):
+  1:1, or a mesh of up to 4 in a channel. A call's id is its record's message id (content 13
+  `call`). Signals, sealed like presence (below) and sent through every hub of the conversation:
+  `ring` {id, video} to the other members' devices; `accept` {id, sdp offer} from a device that
+  answers; `answer` {id, sdp}; `peers` {id, devices} from the caller to a newcomer, who sends
+  `offer` {id, sdp} to each; `decline`; `cancel` {id, answered} when the caller stops ringing
+  (hang-up or 45 s; `answered` to the other devices of whoever took it); `leave` {id}. Frame
+  numbers 14–16 and 112–113 (the former hub relay) are retired.
 - **Presence:** a `SIGNAL` of kind `here` to each contact device about every minute while the
   app is open, sealed like call signals; a contact is online for 2.5 minutes after one arrives.
 - **Call signals (D46):** a `SIGNAL` payload is conv[32] ‖ key id[16] ‖ nonce[12] ‖ AES-256-GCM

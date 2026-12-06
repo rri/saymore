@@ -44,7 +44,6 @@ cycles at load time.
 | `hub/convs` | 1:1 registration, subscriptions, sealed messages only, rosters, call signals | e2e | T1, T3 |
 | `hub/blobs` | Ciphertext attachments by hash | e2e | T1, T20 |
 | `hub/admin` | The owner's status and settings | e2e | — |
-| `hub/media`, `calls` | The SFU forwarding sealed frames | e2e `flow` | T2 |
 | `update` | Signed updates | `update::tests` | T36 |
 | `saymore-probe` | Generic reachability probe, /64 only, stateless | probe tests | T35 |
 
@@ -84,7 +83,7 @@ cycles at load time.
 | `domain/signals` | Sealed device-to-device signals through a hub, dispatched by kind | e2e `flow`, `spec` | D46, T3 |
 | `domain/push` | Notifications on this device: permission, VAPID key, subscription to own hubs, on-screen state | e2e `push` | ST6, N1, D51 |
 | `domain/presence` | "here" signals about every minute; online for 2.5 minutes after one | e2e `spec` | H1, C1, T25 |
-| `domain/calls` | Calls: direct then SFU, sealed signals and frames | e2e `flow`, `spec` | CA1–CA3, T2, T3 |
+| `domain/calls` | Calls: direct only (1:1, or a mesh of up to 4); ring, cancel, decline, missed calls; sealed signals and frames | e2e `flow`, `spec` | CA1–CA4, T2, T3 |
 | `domain/api` | The domain as one namespace for the interface; loads every module so its handlers register | — | — |
 | `domain/fetch` | Device-to-device payloads and the direct connection | e2e `fetch` | D32, D33 |
 | `net/hubconn` | One hub connection from a ticket; attestation | e2e | T18 |

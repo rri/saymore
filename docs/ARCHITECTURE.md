@@ -63,7 +63,7 @@ flowchart TB
   subgraph rust["Rust"]
     core["saymore-core (no_std)<br/>wire · crypto · pool · msg · link · attest · frame"]
     wasm["saymore-wasm<br/>the core for browsers"]
-    hub["saymore-hub<br/>event loop · store · SFU · checks · updates"]
+    hub["saymore-hub<br/>event loop · store · push · checks · updates"]
     probe["saymore-probe"]
     core --> wasm
     core --> hub
@@ -124,7 +124,7 @@ flowchart LR
     invites["hub/invites<br/>issue, redeem, pair"]
     serving["hub/serving<br/>owner and shared pools,<br/>grants, purge"]
     admin["hub/admin<br/>owner's status and settings"]
-    media["hub/media + calls<br/>SFU: forwards sealed frames"]
+    notify["hub/notify + push<br/>Web Push to devices not open"]
   end
   handlers --> store[("store<br/>SQLite + blob files")]
   addresses["hub/addresses<br/>watches addresses,<br/>republishes hub record"] --> couriers["hub/couriers<br/>connects out to contacts' hubs<br/>with address updates"]
@@ -146,8 +146,8 @@ flowchart LR
 - **Addresses** (`hub/addresses`, `hub/couriers`): when the provider renumbers, the hub listens
   on the new addresses, signs a new hub record, and carries it to its contacts' hubs, so their
   devices learn it without anyone doing anything.
-- **Calls** (`hub/media`, `calls`): an SFU on the same port. It forwards each sender's sealed
-  frames to the other participants without being able to decrypt them.
+- **Calls** carry no media through the hub (round 8): devices connect directly, and the hub only
+  passes their sealed call signals like any other signal.
 
 ### 2.3 The web app (`web/src`)
 
@@ -174,7 +174,7 @@ flowchart TB
     invites["invites<br/>invites, replies, pairing"]
     files["files<br/>encrypted attachments"]
     sharing["sharing<br/>shared hubs"]
-    calls["calls<br/>direct, then SFU"]
+    calls["calls<br/>direct only: 1:1 or a mesh of 4"]
     signals["signals<br/>sealed device-to-device signals"]
     presence["presence<br/>'here' signals"]
     fetch["fetch<br/>device-to-device by camera"]
@@ -263,15 +263,17 @@ announced once one hub has all of it; the file key travels in the sealed message
 
 ### 3.3 Calls
 
-1. The caller sends a sealed `call` signal to the other devices through a participant hub.
-2. For a 1:1 call, the devices first try a direct WebRTC connection over their IPv6 addresses,
-   with the offer and answer relayed as sealed signals.
-3. Otherwise, and always for channels, each device opens a call connection to the hub's SFU on
-   the same UDP port.
-4. Either way, every audio and video frame is encrypted in the browser before it leaves
+1. The caller posts a sealed `call` record in the conversation (which also rings devices that
+   aren't open, through a push) and sends a sealed `ring` signal to the other members' devices
+   through the conversation's hubs.
+2. A device that answers sends its WebRTC offer back (`accept`); the caller answers. In a channel
+   the caller then tells the newcomer who else is in, and it connects to each of them: a mesh
+   of up to 4. Hubs never carry media (round 8).
+3. Hanging up, not answering within 45 s, or declining is signalled too, so a ring never
+   outlives its call; one never taken stays in the conversation as a missed call.
+4. Every audio and video frame is encrypted in the browser before it leaves
    (`crypto/callworker`, using encoded transforms), with a per-sender key derived from the
-   conversation key. The SFU forwards frames it can't read, and a browser that can't encrypt
-   frames doesn't call.
+   conversation key; a browser that can't encrypt frames doesn't call.
 
 ### 3.4 One person, several devices
 

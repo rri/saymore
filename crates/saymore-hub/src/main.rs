@@ -2,7 +2,6 @@
 //! `saymore-hub`: the always-on Linux daemon that makes an identity pool reachable and carries its
 //! conversations (docs/PLAN.md §6). Run as a systemd service; manage with the subcommands below.
 
-mod calls;
 mod check;
 mod hub;
 mod identity;
@@ -41,7 +40,7 @@ Usage:
                                         (--yes confirms without asking).
   saymore-hub status                       Show the hub's address, port, owner pool and storage.
   saymore-hub set KEY VALUE                Change a setting: retention_days, max_attachment_mb,
-                                        upload_mbps, auto_update (on/off), app_url.
+                                        auto_update (on/off), app_url.
   saymore-hub update [--check]             Install the newest release verified against the signed
                                         release manifest (the update timer runs this).
   saymore-hub version
@@ -303,7 +302,6 @@ fn set(args: &[String]) -> Result<(), String> {
     const KEYS: &[&str] = &[
         "retention_days",
         "max_attachment_mb",
-        "upload_mbps",
         "auto_update",
         "app_url",
         "max_sessions",

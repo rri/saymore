@@ -123,18 +123,22 @@ export const app = {
   recoveryProposals: new Map<string, { key: Bytes; by: Bytes; proposed: number; approvals: [Bytes, Bytes][]; rejections: [Bytes, Bytes][] }>(),
   hubAdmin: new Map<string, Record<string, string>>(),
   notices: [] as Notice[],
+  /// The call this device is in (domain/calls): direct connections to each other device in it.
   call: null as null | {
+    /// The call record's message id.
+    id: string;
     conv: string;
-    hub: string;
-    pc: RTCPeerConnection;
-    local: MediaStream;
-    remote: Map<string, MediaStream>;
-    participants: string[];
-    /// Direct device-to-device (D2) rather than through the hub's SFU.
-    direct?: { peer: Bytes };
     video: boolean;
+    local: MediaStream;
+    peers: Map<string, { pc: RTCPeerConnection; stream: MediaStream | null; pool: string; state: 'connecting' | 'connected' }>;
+    /// This device started it, and it still rings the others.
+    outgoing: boolean;
+    ringing: boolean;
+    started: number;
+    connectedAt?: number;
   },
-  incomingCalls: new Map<string, { from: string; ts: number; fromKey?: Bytes; offer?: string; video?: boolean }>(),
+  /// Calls ringing here, by conversation.
+  incomingCalls: new Map<string, { id: string; from: string; fromKey: Bytes; ts: number; video: boolean }>(),
   blobUrls: new Map<string, string>(),
   transfers: new Map<string, { done: number; total: number }>(),
   /// Files on their way out, shown in their conversation until sent (UX C2).

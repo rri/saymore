@@ -6,7 +6,7 @@
 //! conversations a pool it serves takes part in, only to devices and hubs of pools taking part.
 //!
 //! Submodules, one concern each (their own module docs give the spec):
-//! addresses, serving, couriers, pools, members, invites, convs, blobs, admin, media, limits.
+//! addresses, serving, couriers, pools, members, invites, convs, blobs, admin, notify, limits.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
@@ -35,13 +35,11 @@ mod convs;
 mod couriers;
 mod invites;
 pub mod limits;
-mod media;
 mod members;
 mod notify;
 mod pools;
 mod serving;
 
-use crate::calls::Calls;
 use crate::identity::{Identity, random};
 use crate::net;
 use crate::store::{Conv, Store, hex};
@@ -97,7 +95,6 @@ pub struct Hub {
     /// Contact hubs still owed the current log: hub key → (addresses, port, fingerprint, ICE
     /// credentials, next attempt, give up at).
     owed: HashMap<Key, Owed>,
-    pub calls: Calls,
     /// Bound to addresses given on the command line: announce exactly those.
     explicit_bind: bool,
     /// New sessions per network (T19).
@@ -196,7 +193,6 @@ impl Hub {
             sockets.push(bind_udp(*ip, id.port)?);
         }
         let provider = Arc::new(str0m::crypto::from_feature_flags());
-        let calls = Calls::new();
         // VAPID's contact: the app's address (RFC 8292 asks for a URL or mailto).
         let subject = store
             .setting("app_url")
@@ -211,7 +207,6 @@ impl Hub {
             next_addr_check: Instant::now() + Duration::from_secs(60),
             couriers: vec![],
             owed: HashMap::new(),
-            calls,
             explicit_bind: !bind.is_empty(),
             session_limit: limits::SessionLimit::default(),
             pusher: crate::push::Pusher::start(dir.to_path_buf(), subject),
@@ -264,12 +259,6 @@ impl Hub {
         }
     }
 
-    pub(super) fn socket_for(&self, local: &SocketAddr) -> Option<&UdpSocket> {
-        self.sockets
-            .iter()
-            .find(|s| s.local_addr().ok().as_ref() == Some(local))
-    }
-
     pub(super) fn on_packet(&mut self, local: SocketAddr, source: SocketAddr, data: &[u8]) {
         if let Some(c) = self.couriers.iter_mut().find(|c| c.target == source) {
             if let Ok(contents) = data.try_into() {
@@ -290,7 +279,6 @@ impl Hub {
         }
         if !self.sessions.contains_key(&source) {
             let Ok(msg) = StunMessage::parse(data) else {
-                self.calls_or_stun(local, source, data);
                 return;
             };
             match msg.split_username() {
@@ -321,10 +309,7 @@ impl Hub {
                         },
                     );
                 }
-                _ => {
-                    self.calls_or_stun(local, source, data);
-                    return;
-                }
+                _ => return,
             }
         }
         let Some(s) = self.sessions.get_mut(&source) else {
@@ -441,7 +426,6 @@ impl Hub {
             .collect();
         for a in dead {
             self.sessions.remove(&a);
-            self.calls.leave_all(&a);
         }
         for (addr, data) in events {
             match Frame::decode(&data) {
@@ -449,7 +433,6 @@ impl Hub {
                 Err(_) => self.error(&addr, frame::E_INVALID, "malformed frame"),
             }
         }
-        self.drain_calls();
         busy
     }
 
@@ -551,21 +534,6 @@ impl Hub {
                     frame::BLOB_GET => self.on_blob_get(addr, &f),
                     frame::SIGNAL => self.on_signal(&f, &key, &pool),
                     frame::ADMIN => self.on_admin(addr, &f, &pool, role),
-                    frame::CALL_JOIN => self.on_call_join(addr, &f, &key, &pool),
-                    frame::CALL_ANSWER => {
-                        let conv: Hash = f
-                            .get_fixed(0)
-                            .map_err(|_| (frame::E_INVALID, "conv"))
-                            .unwrap_or([0; 32]);
-                        let sdp =
-                            String::from_utf8_lossy(f.get_bytes(1).unwrap_or(b"")).to_string();
-                        self.calls.answer(addr, conv, &sdp);
-                        Ok(())
-                    }
-                    frame::CALL_LEAVE => {
-                        self.calls.leave_all(&addr);
-                        Ok(())
-                    }
                     _ => Err((frame::E_INVALID, "unexpected frame")),
                 }
             }

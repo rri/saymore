@@ -100,7 +100,7 @@ export function notices(): string {
       const cv = app.convs.get(conv);
       if (!cv) continue;
       const where = cv.kind === 2 ? ` in “${esc(A.convTitle(cv))}”` : '';
-      out += card(`${esc(A.memberName(c.from))} is calling${where}.`, `${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`, 'primary')}${btn('Dismiss', 'dismiss-call', `data-conv="${conv}"`)}`, 'ring');
+      out += card(`${esc(A.memberName(c.from))} is calling${where}.`, `${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`, 'primary')}${btn('Decline', 'decline-call', `data-conv="${conv}"`)}`, 'ring');
     }
   }
   out += updateNotice();

@@ -162,9 +162,9 @@ test('conformance with the UX spec and threat model', async () => {
     // Measured once rendering settles (a notice is redrawn as calls and presence change).
     await expect.poll(() => join.evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await join.click();
-    await expect(alice.locator('.call-bar')).toContainText('encrypted');
+    await expect(alice.locator('.call-status')).toContainText('encrypted');
     await alice.click('[data-action=hangup]');
-    await bob.click('[data-action=hangup]');
+    await expect(bob.locator('.call')).toHaveCount(0, { timeout: 10_000 });
   });
 
   await rule('CA1: a browser that can’t encrypt frames doesn’t call', async () => {

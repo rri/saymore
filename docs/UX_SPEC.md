@@ -208,14 +208,24 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.5 Calls
 
-- **CA1 Start.** Voice or Video in C1. A 1:1 call first tries a direct path; otherwise, and in
-  channels, it goes through a hub. Frames are always end-to-end encrypted (D46); a browser that
-  can't encrypt frames refuses: "This browser can't encrypt calls, so saymore doesn't make calls in
-  it…".
+- **CA1 Start.** Voice or Video in C1. Calls are direct between devices only (round 8: no hub
+  carries media): 1:1, or in a channel up to 4 people, each connected to each. Frames are always
+  end-to-end encrypted (D46); a browser that can't encrypt frames refuses: "This browser can't
+  encrypt calls, so saymore doesn't make calls in it…". The caller sees "Calling…" while it rings
+  (45 s); a 1:1 nobody answers ends with "<name> didn't answer."; one declined, "<name> declined
+  the call.".
 - **CA2 Incoming.** A notice (F2): "<name> is calling" in a 1:1, "<name> is calling in <channel>" in
-  a channel; Join (opens C1 and joins) / Dismiss.
-- **CA3 In a call.** Full screen: remote videos, own video small at the bottom right; bar: "N in
-  call · direct" or "· via hub", "· encrypted"; Hang up (danger).
+  a channel; Join (opens C1 and joins) / Decline. It disappears the moment the caller hangs up or
+  stops ringing (and the system notification with it), and after 50 s in any case.
+- **CA3 In a call.** A voice call: the other person's sigil, name, and "m:ss · encrypted"; no video
+  area. A video call: the others fill the screen in portrait (two or three share it), this
+  device's own picture small and mirrored at the top right, name and time at the top left. Both:
+  Mute / Unmute and Hang up (danger) at the bottom. Hanging up ends a 1:1 on both sides; in a
+  channel the others go on. An answered call that doesn't connect within 20 s ends: "The call
+  couldn't connect.". Sound always plays (audio elements, not the videos').
+- **CA4 Call records.** Starting a call adds a line to the conversation: "You started a (video)
+  call."; for the others, "<name> started a (video) call." once taken, else "Missed (video) call
+  from <name>." (red).
 
 ### 3.6 Sync between own devices (D32, D33)
 

@@ -71,7 +71,15 @@ function messageRow(c: Conv, m: Msg): string {
   if (ct.t === 'text') body = `<p>${esc(ct.text).replace(/\n/g, '<br>')}</p>`;
   else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size, ct.key);
   else if (ct.t === 'leave') return `<div class="event">${esc(A.memberName(m.pool))} left the channel.</div>`;
-  else if (ct.t === 'call') return `<div class="event">${mine ? 'You' : esc(A.memberName(m.pool))} started a ${ct.video ? 'video ' : ''}call.</div>`;
+  else if (ct.t === 'call') {
+    // CA4: a call record; one this person never took is a missed call.
+    const kind = ct.video ? 'video call' : 'call';
+    if (mine) return `<div class="event">You started a ${kind}.</div>`;
+    const who = esc(A.memberName(m.pool));
+    const now = app.call?.id === m.id || [...app.incomingCalls.values()].some((c) => c.id === m.id);
+    if (now || A.wasAnswered(m.id)) return `<div class="event">${who} started a ${kind}.</div>`;
+    return `<div class="event missed">Missed ${kind} from ${who}.</div>`;
+  }
   else if (ct.t === 'channel-name') return `<div class="event">${esc(A.memberName(m.pool))} named the channel “${esc(ct.name)}”.</div>`;
   else if (ct.t === 'private-invite') {
     let inv: Invite | null = null;
@@ -161,23 +169,50 @@ export function newChannel(): string {
   });
 }
 
-/// The call, full screen; `top` (the notices) shows over it.
+/// The call, full screen; `top` (the notices) shows over it (UX CA3, round 8). A voice call
+/// shows who and how long, never a video area; a video call fills the screen with the others
+/// (portrait), this device's own picture small in a corner. Sound always plays through audio
+/// elements, so a video element's muting can't silence it.
 export function callView(top = ''): string {
   const call = app.call!;
-  const vids = [...call.remote.keys()].map((id) => `<video autoplay playsinline data-stream="${id}"></video>`).join('');
-  return `<div class="call">${top}<div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="hint">Waiting for others to join…</p>'}</div>
-    <div class="call-bar"><span>${call.participants.length} in call · ${call.direct ? 'direct' : 'via hub'} · <span class="lock">encrypted</span></span><button type="button" class="danger" data-action="hangup">Hang up</button></div></div>`;
+  const conv = app.convs.get(call.conv);
+  const peers = [...call.peers.entries()];
+  const live = peers.some(([, p]) => p.state === 'connected');
+  const name = conv ? A.convTitle(conv) : '';
+  const status = live ? `<span class="call-time" data-since="${call.connectedAt ?? Date.now()}">0:00</span>` : call.outgoing && call.ringing ? 'Calling…' : 'Connecting…';
+  const sound = peers.map(([d]) => `<audio autoplay data-stream="${d}"></audio>`).join('');
+  const who = `<p class="call-name">${esc(name)}</p><p class="call-status">${status} · <span class="lock">encrypted</span></p>`;
+  const mic = call.local.getAudioTracks()[0];
+  const controls = `<div class="call-bar">${btn(mic && !mic.enabled ? 'Unmute' : 'Mute', 'call-mute')}${btn('Hang up', 'hangup', '', 'danger')}</div>`;
+  if (!call.video) {
+    const face = conv?.peer ? sigil(conv.peer, 120) : sigil(call.conv, 120);
+    return `<div class="call voice">${top}<div class="call-who">${face}${who}</div>${sound}${controls}</div>`;
+  }
+  const vids = peers.filter(([, p]) => p.stream).map(([d]) => `<video autoplay playsinline muted data-stream="${d}"></video>`).join('');
+  return `<div class="call video">${top}<div class="videos n${Math.max(1, peers.length)}">${vids || `<div class="call-who">${who}</div>`}</div>
+    <video class="self" autoplay playsinline muted data-stream="local"></video>${vids ? `<div class="call-top">${who}</div>` : ''}${sound}${controls}</div>`;
 }
 
-/// Puts the call's streams into their video elements after each render.
+/// Puts the call's streams into their elements after each render, and starts them.
 export function attachMedia(): void {
   const call = app.call;
   if (!call) return;
-  for (const v of document.querySelectorAll<HTMLVideoElement>('video[data-stream]')) {
-    const s = v.dataset.stream === 'local' ? call.local : call.remote.get(v.dataset.stream!);
-    if (s && v.srcObject !== s) v.srcObject = s;
+  for (const el of document.querySelectorAll<HTMLMediaElement>('video[data-stream], audio[data-stream]')) {
+    const s = el.dataset.stream === 'local' ? call.local : call.peers.get(el.dataset.stream!)?.stream;
+    if (s && el.srcObject !== s) {
+      el.srcObject = s;
+      void el.play().catch(() => undefined);
+    }
   }
 }
+
+// A call's clock, between renders.
+setInterval(() => {
+  for (const el of document.querySelectorAll<HTMLElement>('.call-time')) {
+    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.since)) / 1000));
+    el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+}, 1000);
 
 export const convActions: Record<string, Action> = {
   open: ({ d }) => push({ t: 'conv', id: d.conv! }),
@@ -267,9 +302,11 @@ export const convActions: Record<string, Action> = {
     if (s.t !== 'conv' || s.id !== d.conv) push({ t: 'conv', id: d.conv! });
     return guarded(() => A.startCall(d.conv!, d.video === '1'));
   },
-  'dismiss-call': ({ d }) => {
-    app.incomingCalls.delete(d.conv!);
+  'decline-call': ({ d }) => A.declineCall(d.conv!),
+  hangup: () => A.endCall(),
+  'call-mute': () => {
+    const mic = app.call?.local.getAudioTracks()[0];
+    if (mic) mic.enabled = !mic.enabled;
     A.changed();
   },
-  hangup: () => A.endCall(),
 };

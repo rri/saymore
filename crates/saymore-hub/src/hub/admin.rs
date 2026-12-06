@@ -14,12 +14,7 @@ impl Hub {
         if Some(*pool) != self.owner() || role != Role::Device {
             return Err((frame::E_DENIED, "only your own devices can manage this hub"));
         }
-        const WRITABLE: &[&str] = &[
-            "retention_days",
-            "max_attachment_mb",
-            "upload_mbps",
-            "auto_update",
-        ];
+        const WRITABLE: &[&str] = &["retention_days", "max_attachment_mb", "auto_update"];
         let mut i = 0;
         while i + 1 < f.vals.len() {
             let k = String::from_utf8_lossy(f.get_bytes(i).unwrap_or(b"")).to_string();
@@ -44,7 +39,6 @@ impl Hub {
             "last_external",
             "retention_days",
             "max_attachment_mb",
-            "upload_mbps",
             "auto_update",
         ] {
             put(k, self.store.setting(k).unwrap_or_default());
@@ -55,7 +49,6 @@ impl Hub {
         );
         put("usage_bytes", self.store.usage_bytes().to_string());
         put("sessions", self.sessions.len().to_string());
-        put("call_cap", self.calls.cap(&self.store).to_string());
         self.send(&addr, &out);
         Ok(())
     }

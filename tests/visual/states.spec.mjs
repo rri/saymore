@@ -222,7 +222,14 @@ test('every screen, in one walk', async () => {
   await alice.waitForTimeout(2000);
   await shot(alice, '32-call');
   await alice.click('[data-action=hangup]');
+  await expect(bob.locator('.call')).toHaveCount(0, { timeout: 10_000 });
+  // A voice call: who and how long, no video.
+  await alice.click('[data-action=call][data-video="0"]');
+  await bob.locator('.notice.ring [data-action=join-call]').click();
+  await expect(alice.locator('.call.voice .call-time')).toBeVisible({ timeout: 30_000 });
+  await shot(alice, '32b-voice-call');
   await bob.click('[data-action=hangup]');
+  await expect(alice.locator('.call')).toHaveCount(0, { timeout: 10_000 });
 
   // ---- photo ----
   await home(alice);

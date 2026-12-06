@@ -94,34 +94,89 @@ test('the whole flow', async () => {
   await carol.locator('.conv-item', { hasText: 'Plans' }).click();
   await expect(carol.locator('.msg', { hasText: 'bob here' })).toBeVisible();
 
-  // A 1:1 call goes device to device (D2); the hub only helps them find each other.
+  // Calls go device to device only (D2, round 8); the hub only passes the sealed signals.
   // Remote video actually decodes: every frame was sealed by the sender and opened here (D46).
-  const remoteVideo = async (page) => {
-    await expect.poll(async () => page.evaluate(() => [...document.querySelectorAll('.videos video:not(.self)')].some((v) => v.videoWidth > 0 && v.currentTime > 0)), { timeout: 30_000 }).toBe(true);
+  const remoteVideos = (page) => page.evaluate(() => [...document.querySelectorAll('.videos video')].filter((v) => v.videoWidth > 0 && v.currentTime > 0).length);
+  const opened = async (page) => {
     await expect.poll(async () => page.evaluate(async () => { const s = await globalThis.saymoreCallStats(); return s.sealed > 0 && s.opened > 0; }), { timeout: 30_000 }).toBe(true);
   };
+  // Sound arrives: the loudness of what the other side sends (Chromium's fake microphone beeps),
+  // measured from the audio element that plays it.
+  const audible = (page) =>
+    expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const el = document.querySelector('.call audio');
+            if (!el?.srcObject) return 0;
+            const ctx = new AudioContext();
+            const an = ctx.createAnalyser();
+            ctx.createMediaStreamSource(el.srcObject).connect(an);
+            const buf = new Float32Array(an.fftSize);
+            let peak = 0;
+            for (let i = 0; i < 20; i++) {
+              await new Promise((r) => setTimeout(r, 50));
+              an.getFloatTimeDomainData(buf);
+              for (const v of buf) peak = Math.max(peak, Math.abs(v));
+            }
+            await ctx.close();
+            return peak;
+          }),
+        { timeout: 30_000 },
+      )
+      .toBeGreaterThan(0.01);
   await openConv(carol, 'Alice');
   await openConv(alice, 'Carol');
   await alice.click('[data-action=call][data-video="1"]');
-  await expect(carol.locator('.notice.ring')).toContainText('calling');
+  await expect(alice.locator('.call-status')).toContainText('Calling…');
+  await expect(carol.locator('.notice.ring')).toContainText('Alice is calling');
   await carol.click('[data-action=join-call]');
-  await expect(alice.locator('.call-bar')).toContainText('direct');
-  await remoteVideo(alice);
-  await remoteVideo(carol);
+  await expect.poll(() => remoteVideos(alice), { timeout: 30_000 }).toBe(1);
+  await expect.poll(() => remoteVideos(carol), { timeout: 30_000 }).toBe(1);
+  await opened(alice);
+  await opened(carol);
+  await audible(alice);
+  await audible(carol);
+  await expect(alice.locator('.call-time')).toBeVisible();
+  // Hanging up ends it on the other side too.
   await alice.click('[data-action=hangup]');
-  await carol.click('[data-action=hangup]');
+  await expect(carol.locator('.call')).toHaveCount(0, { timeout: 10_000 });
+  await expect(carol.locator('.event', { hasText: 'Alice started a video call.' })).toBeVisible();
 
-  // A channel call goes through the hub's SFU.
-  await openConv(alice, 'Plans');
-  await alice.click('[data-action=call][data-video="1"]');
-  await expect(carol.locator('.notice.ring')).toContainText('calling');
-  await carol.click('[data-action=join-call]');
-  await expect(alice.locator('.call-bar')).toContainText('2 in call');
-  await expect(alice.locator('.call-bar')).toContainText('via hub');
-  await remoteVideo(alice);
-  await remoteVideo(carol);
-  await alice.click('[data-action=hangup]');
+  // A voice call shows no video at all.
+  await alice.click('[data-action=call][data-video="0"]');
+  await carol.locator('.notice.ring [data-action=join-call]').click();
+  await expect(carol.locator('.call.voice .call-time')).toBeVisible({ timeout: 30_000 });
+  await expect(carol.locator('.call video')).toHaveCount(0);
+  await expect(alice.locator('.call video')).toHaveCount(0);
+  await audible(carol);
   await carol.click('[data-action=hangup]');
+  await expect(alice.locator('.call')).toHaveCount(0, { timeout: 10_000 });
+
+  // Hung up while ringing: the ring goes away at once, and it's a missed call.
+  await alice.click('[data-action=call][data-video="0"]');
+  await expect(carol.locator('.notice.ring')).toBeVisible();
+  await alice.click('[data-action=hangup]');
+  await expect(carol.locator('.notice.ring')).toHaveCount(0, { timeout: 10_000 });
+  await expect(carol.locator('.event.missed', { hasText: 'Missed call from Alice.' })).toBeVisible();
+  // Declined: the caller hears so, and the call ends.
+  await alice.click('[data-action=call][data-video="0"]');
+  await carol.locator('.notice.ring [data-action=decline-call]').click();
+  await expect(alice.locator('.notice', { hasText: 'declined the call' })).toBeVisible({ timeout: 10_000 });
+  await expect(alice.locator('.call')).toHaveCount(0);
+
+  // A channel call is a mesh: everyone connects to everyone, no hub in between.
+  await openConv(alice, 'Plans');
+  await openConv(bob, 'Plans');
+  await alice.click('[data-action=call][data-video="1"]');
+  await carol.locator('.notice.ring [data-action=join-call]').click();
+  await bob.locator('.notice.ring [data-action=join-call]').click();
+  for (const page of [alice, bob, carol]) await expect.poll(() => remoteVideos(page), { timeout: 30_000 }).toBe(2);
+  await alice.click('[data-action=hangup]');
+  // The others go on without Alice.
+  await expect.poll(() => remoteVideos(bob), { timeout: 15_000 }).toBe(1);
+  await bob.click('[data-action=hangup]');
+  await expect(carol.locator('.call')).toHaveCount(0, { timeout: 15_000 });
 
   // Dave has no hub. His invite asks Alice to reply with hers (§9.2).
   const dave = await newUser('chromium');
