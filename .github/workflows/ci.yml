@@ -76,6 +76,7 @@ jobs:
   # crypto and SQLite include C code, which Alpine's toolchain compiles for musl directly.
   hub:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x86_64
@@ -94,7 +95,7 @@ jobs:
             apk add -q musl-dev gcc make perl file
             cargo build --release --locked -p saymore-hub
             bin=target/release/saymore-hub
-            file "$bin" | grep -Eq "static(-pie)? linked"
+            file "$bin" | tee /dev/stderr | grep -Eq "static(-pie|ally)? linked"
             "$bin" version
             cp "$bin" saymore-hub-${{ matrix.arch }}
           '
