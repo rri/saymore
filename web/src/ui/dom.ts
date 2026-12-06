@@ -5,7 +5,8 @@
 // - `mount(root, view, after)` renders `view()` into `root` whenever `rerender()` is called,
 //   at most once per animation frame.
 // - A render never replaces the element under a pressed pointer: it waits until release.
-// - Identical markup isn't re-applied (nothing under the user's finger or caret moves).
+// - Identical markup isn't re-applied (nothing under the user's finger or caret moves), and the
+//   loader already showing (index.html's, at start) is kept rather than restarted.
 // - On the same screen (same `key()`), typed values, checkbox states, focus, selection and the
 //   body's scroll position survive; elements kept across renders (the camera, the sync card)
 //   are put back in place of their `#…-slot` placeholders.
@@ -70,6 +71,12 @@ function renderNow(): void {
   slots.clear();
   const { html, key } = viewFn();
   if (html === lastHtml && key === lastKey) return afterFn();
+  // The loader stays the one already showing (index.html's at start), so it doesn't restart.
+  if (html.startsWith('<div class="boot"') && root.firstElementChild?.classList.contains('boot')) {
+    lastHtml = html;
+    lastKey = key;
+    return afterFn();
+  }
   const same = key === lastKey;
   lastHtml = html;
   lastKey = key;

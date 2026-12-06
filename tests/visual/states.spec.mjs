@@ -3,7 +3,7 @@
 // screenshot of each, at phone size, in light and dark. Run with:
 //   SHOTS=dir npx playwright test -c tests/e2e ../visual/states.spec.mjs
 // Each shot is also checked for layout faults: nothing wider than the screen, no text cut off
-// in buttons, every button at least the touch size.
+// in buttons, every button at least the touch size, no text field small enough for iOS to zoom.
 import { test, expect, chromium } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,6 +53,10 @@ async function shot(page, name) {
         if (r.height < 44 && !el.classList.contains('icon')) out.push(`small button "${el.textContent.trim().slice(0, 30)}": ${Math.round(r.height)}px tall`);
         if (el.scrollWidth > el.clientWidth + 1) out.push(`text cut off in button "${el.textContent.trim().slice(0, 30)}"`);
       }
+    }
+    // iOS zooms in on a text field under 16px when it gets focus.
+    for (const el of document.querySelectorAll('#app input:not([type=checkbox]), #app textarea, #app select')) {
+      if (parseFloat(getComputedStyle(el).fontSize) < 16) out.push(`text field under 16px: #${el.id} ${getComputedStyle(el).fontSize}`);
     }
     if (document.documentElement.scrollWidth > w + 1) out.push(`page scrolls sideways (${document.documentElement.scrollWidth}px)`);
     // P9: every piece of text against its effective background (opaque ancestors).

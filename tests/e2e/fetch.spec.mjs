@@ -109,12 +109,16 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await alice.fill('#rconfirm', code);
   await alice.click('[data-action=confirm-recovery]');
   await expect(alice.locator('h1')).toHaveText('Link a new device');
+  // SY1: step 1 names what each side does first: the old device shows its code...
+  await expect(alice.locator('.steps li.now')).toHaveText('Scan this code using the app');
 
   // The new device asks nothing: it goes straight to its camera (step 1).
   const { page: alice2, cam: alice2Cam } = await user('alice2');
   await film(alice, alice2Cam);
   await alice2.goto(site.url);
   await alice2.click('[data-action=join]');
+  // ...and the new one, on its camera, scans it.
+  await expect(alice2.locator('.steps li').first()).toHaveText('Scan the code on your other device');
   const outcome = (page, item) => page.locator(`.results li[data-item=${item}]`);
   await expect(outcome(alice2, 'identity')).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
   for (const item of ['contacts', 'recent']) await expect(outcome(alice2, item)).toHaveAttribute('data-outcome', 'ok');

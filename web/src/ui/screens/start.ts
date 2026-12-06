@@ -6,7 +6,7 @@
 import * as A from '../../domain/api.ts';
 import { app } from '../../domain/state.ts';
 import { btn, esc, slot, val } from '../dom.ts';
-import { ICON, WORDMARK, single, updateBanner } from '../frame.ts';
+import { ICON, LOADER, WORDMARK, single, updateBanner } from '../frame.ts';
 import type { Action } from '../parts.ts';
 import { guarded } from '../parts.ts';
 import { startSync, stopSync, syncActive, syncElement, syncJoining, syncTitle } from './sync.ts';
@@ -18,7 +18,7 @@ const isStandalone = (): boolean => matchMedia('(display-mode: standalone)').mat
 
 /// The screen before the conversation list, if one applies; with its render key.
 export function startView(afterUnlock: () => Promise<void>): { html: string; key: string } | null {
-  if (!app.ready) return { html: single({ title: 'saymore', body: '<p class="hint">Opening…</p>' }), key: 'opening' };
+  if (!app.ready) return { html: LOADER(), key: 'opening' };
   if (app.storageError)
     return {
       html: single({ title: 'Storage unavailable', body: `<p>${esc(app.storageError)}</p><p>saymore keeps your identity in this browser’s storage. Close other saymore tabs, check that this isn’t a private window, and reload.</p>` }),
@@ -31,7 +31,7 @@ export function startView(afterUnlock: () => Promise<void>): { html: string; key
   if (A.isLocked()) {
     if (A.lockKind() !== 'none') return { html: lock(), key: 'lock' };
     autoUnlock(afterUnlock);
-    return { html: single({ title: 'saymore', body: '<p class="hint">Opening…</p>' }), key: 'opening' };
+    return { html: LOADER(), key: 'opening' };
   }
   // A new device that hasn't joined yet: the sync screen, linking it (J1). It stays there after
   // joining, for step 2.

@@ -19,6 +19,9 @@ import { stack } from './nav.ts';
 /// The icon (B1, Constellation, ember): three bodies on one orbit. Ids are prefixed per use.
 export const ICON = (id: string, px: number): string =>
   `<svg class="brand-icon" width="${px}" height="${px}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="${id}s" x1="10" y1="10" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ff7a45"/><stop offset="1" stop-color="#ff2d6f"/></linearGradient><linearGradient id="${id}o" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5b3df5"/><stop offset="1" stop-color="#16b5d9"/></linearGradient></defs><path d="M24.36 13.52 A20 20 0 0 1 42.32 14.87" fill="none" stroke="url(#${id}o)" stroke-width="3.4" stroke-linecap="round"/><path d="M52.00 31.63 A20 20 0 0 1 42.54 49.00" fill="none" stroke="url(#${id}o)" stroke-width="3.4" stroke-linecap="round"/><path d="M21.46 49.00 A20 20 0 0 1 12.17 34.62" fill="none" stroke="url(#${id}o)" stroke-width="3.4" stroke-linecap="round"/><circle cx="14.68" cy="22.00" r="9.5" fill="url(#${id}s)"/><circle cx="49.32" cy="22.00" r="6.5" fill="#ffb703"/><circle cx="32.00" cy="52.00" r="7.5" fill="#16b5d9"/></svg>`;
+/// The loader while the app starts: the icon's constellation turning (index.html carries the same
+/// markup, so it shows before any script runs).
+export const LOADER = (): string => `<div class="boot" role="status" aria-label="Opening saymore">${ICON('boot', 72)}</div>`;
 /// The wordmark: Young Serif, "say" in coral-pink, "more" in ink (from the stylesheet, so it
 /// follows light and dark). Outlined: no font is loaded.
 export const WORDMARK = (_id: string, px: number): string =>

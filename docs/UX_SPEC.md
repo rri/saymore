@@ -8,6 +8,9 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
 ## 1. Principles
 
 - **P1 One screen, phone-sized.** One column, at most 30rem wide, centred. Nothing scrolls sideways.
+  The page never zooms by itself: text fields are at least 16px (iOS zooms in on smaller ones and a
+  home-screen app stays zoomed), a double tap doesn't zoom; pinch zoom stays. The column keeps
+  clear of the notch and rounded corners (safe areas).
 - **P2 Large targets.** Every button and row is at least the touch size (`--tap`, 48px); icon
   buttons are round, 44px across (P11).
 - **P3 Actions at the bottom.** Each screen's actions sit in its footer, full width, the main one
@@ -51,6 +54,10 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.1 Before an identity
 
+- **L1 Opening.** Until the app can show a screen: the icon's constellation, 72px, centred on the
+  canvas, turning once every 2.4 s (pulsing instead under reduced motion), appearing after
+  0.25 s so a quick start shows nothing. It is in the page itself, so it shows before any script
+  runs; the app keeps it in place while it opens storage and the device's key.
 - **W1 Welcome.** S: icon, wordmark, tagline; "You were invited. First, set up saymore on this
   device." when opened from an invite. A: "Set up a new identity on this device" (primary) → W2;
   "Link to my existing identity on another device" → J1.
@@ -169,8 +176,9 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.6 Sync between own devices (D32, D33)
 
 - **SY1** A guided three-step screen around a card: front, this device's animated code; back,
-  this device's camera. Steps: 1 "Scan this code using the app", 2 "Flip the card and scan the
-  other way", 3 "Done". The current step is bold, past steps dimmed.
+  this device's camera. Steps: 1 "Scan this code using the app", or "Scan the code on your other
+  device" when the card starts on the camera (a device being linked, or one that came from the
+  camera button), 2 "Flip the card and scan the other way", 3 "Done". The current step is bold, past steps dimmed.
   Instructions under the card name the other side's action (link mode: open saymore.fyi on the new
   device, choose "Link to my existing identity on another device"). After both fetches, results list
   Identity, Contacts, Recent conversations, Older conversations, Attachments with ✓ fetched, ✗

@@ -2,6 +2,7 @@
 // Home-screen icons (the manifest's and the apple-touch-icon): each PNG exists, has the size it
 // claims, and actually shows the icon, rather than nothing or a placeholder. Full-bleed icons
 // (iOS, maskable) must be opaque to the corners, or the home screen shows black or white corners.
+// The loader in index.html is the icon too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -61,4 +62,13 @@ test('the apple-touch-icon is a full-bleed 180px icon', () => {
   const href = html.match(/<link rel="apple-touch-icon" href="([^"]+)"/)?.[1];
   assert.equal(href, 'icon-180.png');
   checkIcon(href, 180, true);
+});
+
+test('the page shows the loader, drawn from the icon, before any script runs', () => {
+  const html = readFileSync(join(PUB, 'index.html'), 'utf8');
+  const loader = html.match(/<div id="app"><div class="boot"[^>]*>(<svg[\s\S]*?<\/svg>)<\/div>/)?.[1];
+  assert.ok(loader, 'index.html: #app starts with the loader');
+  // The same constellation as the icon (and as ui/frame.ts LOADER, which takes over from it).
+  const shapes = (svg) => [...svg.matchAll(/<(path|circle) ([^>]*?)\/?>/g)].map((m) => m[2].replace(/(fill|stroke)="url\(#\w+\)"/g, '$1="grad"'));
+  assert.deepEqual(shapes(loader), shapes(readFileSync(join(PUB, 'icon.svg'), 'utf8')));
 });

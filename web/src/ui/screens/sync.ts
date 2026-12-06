@@ -28,6 +28,8 @@ const fx = {
   active: false,
   /// The card shows the camera (true) or this device's code (false).
   flipped: false,
+  /// The card started on the camera: this device scans first (step 1 says so).
+  scansFirst: false,
   direct: null as Direct | null,
   /// What this device fetched, and what the other device reported fetching.
   mine: null as Results | null,
@@ -72,7 +74,7 @@ export const syncTitle = (): string => (fx.mode === 'link' ? 'Link a new device'
 /// `camera`: start on the camera side (the other device's code was already seen).
 export function startSync(mode: SyncMode, onDone: () => void, camera = false): void {
   stopSync();
-  Object.assign(fx, { mode, active: true, flipped: mode === 'join' || camera, direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
+  Object.assign(fx, { mode, active: true, flipped: mode === 'join' || camera, scansFirst: mode === 'join' || camera, direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
   syncElement();
   if (fx.flipped) void startCamera();
   else void prepareCode();
@@ -301,7 +303,7 @@ function results(r: Results): string {
 
 function steps(): string {
   const now = step();
-  const items = ['Scan this code using the app', 'Flip the card and scan the other way', 'Done'];
+  const items = [fx.scansFirst ? 'Scan the code on your other device' : 'Scan this code using the app', 'Flip the card and scan the other way', 'Done'];
   return `<ol class="steps">${items.map((t, i) => `<li class="${i + 1 < now ? 'past' : i + 1 === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
 }
 
