@@ -107,15 +107,21 @@ function renderNow(): void {
   afterFn();
 }
 
-let busy = false;
-export const isBusy = (): boolean => busy;
-export const setBusy = (b: boolean): void => {
-  busy = b;
+/// P10: an action that takes time disables only its own buttons (the same action), not the
+/// rest of the screen: sending a message never greys out "Leave channel".
+const busy = new Map<string, number>();
+let current = '';
+export const actionStarting = (a: string): void => void (current = a);
+export const isBusy = (a: string): boolean => (busy.get(a) ?? 0) > 0;
+export function markBusy(on: boolean): string {
+  const a = current;
+  busy.set(a, Math.max(0, (busy.get(a) ?? 0) + (on ? 1 : -1)));
   rerender();
-};
+  return a;
+}
 
 export const btn = (label: string, action: string, attrs = '', kind = ''): string =>
-  `<button type="button" class="${kind}" data-action="${action}" ${attrs} ${busy ? 'disabled' : ''}>${label}</button>`;
+  `<button type="button" class="${kind}" data-action="${action}" ${attrs} ${isBusy(action) ? 'disabled aria-busy="true"' : ''}>${label}</button>`;
 
 export const navRow = (label: string, go: string, sub = ''): string =>
   `<button type="button" class="row nav" data-action="go" data-go="${go}"><span class="row-text"><span>${label}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</span><span class="chev" aria-hidden="true">›</span></button>`;

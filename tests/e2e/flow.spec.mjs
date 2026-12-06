@@ -84,14 +84,14 @@ test('the whole flow', async () => {
   await alice.fill('#chname', 'Plans');
   await alice.click('[data-action=make-channel]');
   await sendText(alice, 'welcome to the channel');
-  // Channel names are local: Bob sees Alice and an unnamed member (Carol isn't his contact).
+  // Channel names belong to the channel: Bob sees the name Alice gave it.
   await home(bob);
-  const bobChannel = bob.locator('.conv-item', { hasText: 'Member' });
+  const bobChannel = bob.locator('.conv-item', { hasText: 'Plans' });
   await expect(bobChannel).toBeVisible();
   await bobChannel.click();
   await expect(bob.locator('.msg', { hasText: 'welcome to the channel' })).toBeVisible();
   await sendText(bob, 'bob here');
-  await carol.locator('.conv-item', { hasText: 'Member' }).click();
+  await carol.locator('.conv-item', { hasText: 'Plans' }).click();
   await expect(carol.locator('.msg', { hasText: 'bob here' })).toBeVisible();
 
   // A 1:1 call goes device to device (D2); the hub only helps them find each other.

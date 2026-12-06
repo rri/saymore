@@ -102,7 +102,7 @@ test('conformance with the UX spec and threat model', async () => {
   await rule('P4: Back returns to the screen beneath, never further', async () => {
     await settings(alice, 'devices');
     await alice.click('[data-action=back]');
-    await expect(alice.locator('h1')).toHaveText('Settings');
+    await expect(alice.locator('h1')).toHaveText('Options');
     await alice.click('[data-action=back]');
     await expect(alice.locator('.home-brand')).toBeVisible();
   });
@@ -112,7 +112,7 @@ test('conformance with the UX spec and threat model', async () => {
     await openConv(alice, 'Bob');
     await alice.click('[data-go=info]');
     await alice.fill('#rename', evil);
-    await alice.click('[data-action=rename]');
+    await alice.locator('#rename').blur();
     await openConv(bob, 'Alice');
     await sendText(bob, evil);
     await bob.setInputFiles('#file', { name: `${evil}.txt`, mimeType: 'text/html', buffer: Buffer.from('<script>1</script>') });
@@ -123,7 +123,7 @@ test('conformance with the UX spec and threat model', async () => {
     expect(await alice.evaluate(() => [window.__pwned, document.querySelectorAll('#app img[src="x"]').length])).toEqual([undefined, 0]);
     await alice.click('[data-go=info]');
     await alice.fill('#rename', 'Bob');
-    await alice.click('[data-action=rename]');
+    await alice.locator('#rename').blur();
   });
 
   await rule('C2: small attachments show their size in bytes', async () => {
@@ -138,11 +138,10 @@ test('conformance with the UX spec and threat model', async () => {
     await alice.fill('#chname', 'Weekend plans');
     await alice.click('[data-action=make-channel]');
     // The title takes all the room the bar leaves it, and isn't cut while it fits.
-    const [text, title] = await Promise.all([alice.locator('.bar-text').evaluate((e) => e.getBoundingClientRect().width), alice.locator('.bar-title').evaluate((e) => e.getBoundingClientRect().width)]);
-    expect(title - text).toBeLessThan(60);
+    await expect.poll(() => alice.evaluate(() => (document.querySelector('.bar-title')?.getBoundingClientRect().width ?? 999) - (document.querySelector('.bar-text')?.getBoundingClientRect().width ?? 0))).toBeLessThan(60);
     await alice.click('[data-go=info]');
     await alice.fill('#rename', 'Plans');
-    await alice.click('[data-action=rename]');
+    await alice.locator('#rename').blur();
     await alice.click('[data-action=back]');
     expect(await alice.locator('.bar-text b').evaluate((e) => e.scrollWidth > e.clientWidth + 1)).toBe(false);
     await sendText(alice, 'hi all');
@@ -202,5 +201,56 @@ test('conformance with the UX spec and threat model', async () => {
     await expect(bob.locator('.msg', { hasText: 'interrupting' })).toBeVisible();
     await expect(bob.locator('#compose')).toHaveValue('half-written');
   });
+  await rule('H1: presence: a contact with the app open shows as online', async () => {
+    await home(bob);
+    await home(alice);
+    const row = alice.locator('.conv-item').filter({ has: alice.locator('.ci-title', { hasText: /^Bob$/ }) });
+    await expect(row.locator('.sub')).toHaveText('Online', { timeout: 20_000 });
+  });
+
+  await rule('N1, C4: a channel with one contact; its name is everyone’s; leaving removes it', async () => {
+    await home(alice);
+    await alice.click('[data-go=channel]');
+    await alice.locator('label.row', { hasText: 'Bob' }).locator('input').check();
+    await alice.fill('#chname', 'Two of us');
+    await alice.click('[data-action=make-channel]');
+    await sendText(alice, 'just us');
+    await home(bob);
+    await expect(bob.locator('.conv-item', { hasText: 'Two of us' })).toBeVisible({ timeout: 20_000 });
+    await bob.locator('.conv-item', { hasText: 'Two of us' }).click();
+    await bob.click('[data-go=info]');
+    await bob.fill('#rename', 'Us two');
+    await bob.locator('#rename').blur();
+    await home(alice);
+    await expect(alice.locator('.conv-item', { hasText: 'Us two' })).toBeVisible({ timeout: 20_000 });
+    await home(bob);
+    await bob.locator('.conv-item', { hasText: 'Us two' }).click();
+    await bob.click('[data-go=info]');
+    bob.once('dialog', (d) => d.accept());
+    await bob.click('[data-action=leave]');
+    await expect(bob.locator('.home-brand')).toBeVisible();
+    await expect(bob.locator('.conv-item', { hasText: 'Us two' })).toHaveCount(0);
+  });
+
+  await rule('C3: deleting a contact asks, then erases them and the conversation', async () => {
+    await openConv(carol, 'Alice');
+    await carol.click('[data-go=info]');
+    await expect(carol.locator('[data-action=delete-contact]')).toBeVisible();
+    carol.once('dialog', (d) => d.accept());
+    await carol.click('[data-action=delete-contact]');
+    await expect(carol.locator('.home-brand')).toBeVisible();
+    await expect(carol.locator('.conv-item', { hasText: 'Alice' })).toHaveCount(0);
+  });
+
+  await rule('ST1: Options ends with Sign out, which returns the device to the welcome screen', async () => {
+    await home(carol);
+    await carol.click('[data-go=settings]');
+    await expect(carol.locator('h1')).toHaveText('Options');
+    await expect(carol.locator('.list > :last-child')).toContainText('Sign out');
+    carol.once('dialog', (d) => d.accept());
+    await carol.click('[data-action=sign-out]');
+    await expect(carol.locator('[data-step=create]')).toBeVisible();
+  });
+
   expect(failures, failures.join('\n\n')).toEqual([]);
 });

@@ -60,7 +60,9 @@ export interface Conv {
   roster?: string; // hex of encoded roster
   members: string[];
   left: string[];
-  name?: string; // local name for a channel
+  /// A channel's name, shared by its members; `nameTs` orders changes (latest wins).
+  name?: string;
+  nameTs?: number;
   cursors: Record<string, number>;
   unread: number;
   last: number;
@@ -130,6 +132,8 @@ export const app = {
   incomingCalls: new Map<string, { from: string; ts: number; fromKey?: Bytes; offer?: string; video?: boolean }>(),
   blobUrls: new Map<string, string>(),
   transfers: new Map<string, { done: number; total: number }>(),
+  /// Files on their way out, shown in their conversation until sent (UX C2).
+  uploads: new Map<string, { conv: string; name: string; done: number; total: number; ts: number }>(),
   pendingLink: null as null | { kind: 'i' | 'r' | 'h'; data: Bytes },
   /// Each hub's owner pool, from its attestation (hex → hex).
   hubOwners: {} as Record<string, string>,
@@ -137,6 +141,8 @@ export const app = {
   disabledHubs: [] as string[],
   /// The own hub this device uses (D42): kept while it works.
   primaryHub: '' as string,
+  /// Left channels and deleted contacts: never shown again, synced between own devices.
+  gone: { convs: [] as string[], pools: [] as string[] },
 };
 
 const listeners: Listener[] = [];

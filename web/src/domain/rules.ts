@@ -31,7 +31,7 @@ export function parseLink(text: string): { kind: LinkKind; data: Bytes } | null 
 export type Status = 'pending' | 'received' | 'hub' | 'delivered' | 'read';
 export const rank = (s: Status): number => ['pending', 'received', 'hub', 'delivered', 'read'].indexOf(s);
 
-export const visibleKinds = new Set(['text', 'attachment', 'private-invite', 'leave']);
+export const visibleKinds = new Set(['text', 'attachment', 'private-invite', 'leave', 'channel-name']);
 
 export function choosePrimary(order: string[], current: string, failed: (k: string) => boolean): string | undefined {
   if (!order.length) return undefined;
@@ -57,3 +57,6 @@ export function sameCode(a: string, b: string): boolean {
   const n = (x: string): string => x.toUpperCase().replace(/[^A-Z0-9]/g, '');
   return n(a) === n(b);
 }
+
+/// UX N1: a channel needs this identity and at least one contact.
+export const MIN_CHANNEL_CONTACTS = 1;

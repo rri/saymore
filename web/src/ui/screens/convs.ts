@@ -5,38 +5,49 @@
 import * as A from '../../domain/api.ts';
 import type { Conv, Msg } from '../../domain/state.ts';
 import { app } from '../../domain/state.ts';
-import { memberOrder } from '../../domain/rules.ts';
+import { MIN_CHANNEL_CONTACTS, memberOrder } from '../../domain/rules.ts';
 import { hex, unhex } from '../../lib/bytes.ts';
 import { clock, dayLabel, esc, fileSize } from '../../lib/format.ts';
 import type { Invite } from '../../proto/link.ts';
 import { btn, checkRow, val } from '../dom.ts';
 import { ICON, ICONS, WORDMARK, frame } from '../frame.ts';
-import { close, push, swap } from '../nav.ts';
+import { push, reset, swap } from '../nav.ts';
 import { type Action, guarded, hashRows, sigil } from '../parts.ts';
 
 const convIcon = (c: Conv, px: number): string => (c.kind === 1 ? sigil(c.peer!, px) : `<span class="chan ${px < 40 ? 'small' : ''}">#</span>`);
+
+/// H1, C1: whether the other person (or anyone in a channel) is online, or that no hub carries
+/// the conversation now.
+function presenceText(c: Conv): string {
+  if (!A.convOnline(c)) return 'No hub online';
+  if (c.kind === 2) {
+    const n = c.members.filter((m) => m !== A.myPool() && !c.left.includes(m) && A.isOnline(m)).length;
+    return n ? `${n} online` : 'Nobody else online';
+  }
+  return A.convPresent(c) ? 'Online' : 'Offline';
+}
 
 export function home(): string {
   const convs = [...app.convs.values()].filter((c) => c.id !== A.selfConvId()).sort((a, b) => b.last - a.last);
   const rows = convs
     .map((c) => {
-      const online = A.convOnline(c);
-      const left = c.left.includes(A.myPool());
-      return `<button type="button" class="row conv-item" data-action="open" data-conv="${c.id}">${convIcon(c, 40)}<span class="row-text"><span class="ci-title">${esc(A.convTitle(c))}</span><span class="sub">${left ? 'You left' : online ? 'Online' : 'Offline: no hub online'}</span></span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="dot ${online ? 'on' : ''}"></span></button>`;
+      const present = A.convOnline(c) && A.convPresent(c);
+      return `<button type="button" class="row conv-item" data-action="open" data-conv="${c.id}">${convIcon(c, 40)}<span class="row-text"><span class="ci-title">${esc(A.convTitle(c))}</span><span class="sub">${presenceText(c)}</span></span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}<span class="dot ${present ? 'on' : ''}"></span></button>`;
     })
     .join('');
-  const fewContacts = app.contacts.size < 2;
+  const fewContacts = app.contacts.size < MIN_CHANNEL_CONTACTS;
   return frame({
     title: 'saymore',
     head: `<span class="home-brand">${ICON('hi', 32)}${WORDMARK('hw', 64)}</span>`,
-    tools: `<button type="button" class="icon" data-action="go" data-go="camera" aria-label="Camera" title="Camera">${ICONS.camera}</button><button type="button" class="icon me" data-action="go" data-go="settings" aria-label="Settings" title="Settings">${sigil(A.myPool(), 32)}</button>`,
+    tools: `<button type="button" class="icon" data-action="go" data-go="camera" aria-label="Camera" title="Camera">${ICONS.camera}</button><button type="button" class="icon me" data-action="go" data-go="settings" aria-label="Options" title="Options">${sigil(A.myPool(), 32)}</button>`,
     body: rows ? `<nav class="list">${rows}</nav>` : '<div class="empty"><h2>Start by inviting someone</h2></div>',
-    footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}${btn('New channel', 'go', `data-go="channel" ${fewContacts ? 'disabled title="A channel needs at least two contacts"' : ''}`)}`,
+    footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}${btn('New channel', 'go', `data-go="channel" ${fewContacts ? 'disabled title="A channel needs at least one contact"' : ''}`)}`,
   });
 }
 
+/// C1: what happened to a message of mine, in words: Sending…, Sent, Delivered, Read.
 function statusMark(m: Msg): string {
-  const map = { pending: ['○', 'Waiting for a hub'], hub: ['✓', 'On a hub'], delivered: ['✓✓', 'Delivered'], read: ['✓✓', 'Read'], received: ['', ''] };
+  const map = { pending: ['Sending…', 'Not yet on a hub'], hub: ['✓ Sent', 'On a hub'], delivered: ['✓✓ Delivered', 'On their device'], read: ['✓✓ Read', 'Read'], received: ['', ''] };
   const [s, t] = map[m.status];
   return s ? `<span class="st st-${m.status}" title="${t}">${s}</span>` : '';
 }
@@ -60,6 +71,7 @@ function messageRow(c: Conv, m: Msg): string {
   if (ct.t === 'text') body = `<p>${esc(ct.text).replace(/\n/g, '<br>')}</p>`;
   else if (ct.t === 'attachment') body = attachment(c.id, ct.hash, ct.mime, ct.name, ct.size, ct.key);
   else if (ct.t === 'leave') return `<div class="event">${esc(A.memberName(m.pool))} left the channel.</div>`;
+  else if (ct.t === 'channel-name') return `<div class="event">${esc(A.memberName(m.pool))} named the channel “${esc(ct.name)}”.</div>`;
   else if (ct.t === 'private-invite') {
     let inv: Invite | null = null;
     try {
@@ -92,13 +104,17 @@ export function conversation(c: Conv): string {
     })
     .join('');
   const own = new Set(A.ownTickets().map((t) => hex(t.hub)));
-  const via = online ? `Online via ${[...new Set(A.convHubs(c).map((h) => (own.has(h.key) ? 'your hub' : 'their hub')))].join(', ')}` : 'Offline: no hub online';
+  const via = online ? `${presenceText(c)} · via ${[...new Set(A.convHubs(c).map((h) => (own.has(h.key) ? 'your hub' : 'their hub')))].join(', ')}` : 'No hub online';
+  const sending = [...app.uploads.values()]
+    .filter((u) => u.conv === c.id)
+    .map((u) => `<div class="msg mine sending"><p>${esc(u.name)}</p><progress max="${u.total || 1}" value="${u.done}"></progress><span class="meta">Sending…</span></div>`)
+    .join('');
   const callable = online && !left ? '' : 'disabled';
   return frame({
     title: A.convTitle(c),
     head: `${convIcon(c, 32)}<span class="bar-text"><b>${esc(A.convTitle(c))}</b><span class="sub">${esc(via)}</span></span>`,
     tools: `<button type="button" class="icon" title="Voice call" aria-label="Voice call" data-action="call" data-video="0" ${callable}>${ICONS.phone}</button><button type="button" class="icon" title="Video call" aria-label="Video call" data-action="call" data-video="1" ${callable}>${ICONS.video}</button><button type="button" class="icon" title="Details" aria-label="Details" data-action="go" data-go="info">${ICONS.info}</button>`,
-    body: `<div id="messages" class="messages">${rows || '<p class="hint center">No messages yet.</p>'}</div>`,
+    body: `<div id="messages" class="messages">${rows || sending ? rows + sending : '<p class="hint center">No messages yet.</p>'}</div>`,
     bottom: true,
     footer: left
       ? '<p class="hint">You left this channel.</p>'
@@ -110,14 +126,15 @@ export function conversation(c: Conv): string {
 export function info(id: string): string {
   const c = app.convs.get(id);
   if (!c) return home();
-  const rr = checkRow('Send read receipts here', 'toggle-rr', !!c.readReceipts);
+  const rr = checkRow('Send read receipts', 'toggle-rr', !!c.readReceipts);
   if (c.kind === 1) {
     const ct = app.contacts.get(c.peer!);
     const sharing = A.ownedHubs().length && ct ? checkRow(`Let ${esc(ct.name)} use my hub`, 'share-hub', !!ct.shareHub, 'Your hub can’t read their conversations, but it sees when they’re active and who they talk with.') : '';
     return frame({
       title: 'Contact',
-      body: `<div class="who">${sigil(c.peer!, 64)}${hashRows(c.peer!)}</div><label>Name (only you see it)<input id="rename" value="${esc(ct?.name ?? '')}"></label>${rr}${sharing}`,
-      footer: btn('Save name', 'rename', '', 'primary'),
+      // C3: changes save as they're made; deleting asks first.
+      body: `<div class="who">${sigil(c.peer!, 64)}${hashRows(c.peer!)}</div><label>Name (only you see it)<input id="rename" data-action="rename" value="${esc(ct?.name ?? '')}" autocomplete="off"></label>${rr}${sharing}`,
+      footer: btn('Delete contact', 'delete-contact', '', 'danger'),
     });
   }
   const members = memberOrder(c.members, A.myPool(), A.memberName)
@@ -125,8 +142,9 @@ export function info(id: string): string {
     .join('');
   return frame({
     title: 'Channel',
-    body: `<label>Name (only you see it)<input id="rename" value="${esc(c.name ?? '')}"></label><h2>Members</h2><ul class="list">${members}</ul>${rr}`,
-    footer: `${btn('Save name', 'rename', '', 'primary')}${c.left.includes(A.myPool()) ? '' : btn('Leave channel', 'leave', '', 'danger')}`,
+    // C4: the name is the channel's, for every member; any member may change it.
+    body: `<label>Name<input id="rename" data-action="rename" value="${esc(c.name ?? '')}" autocomplete="off"></label><h2>Members</h2><ul class="list">${members}</ul>${rr}`,
+    footer: btn('Leave channel', 'leave', '', 'danger'),
   });
 }
 
@@ -137,7 +155,7 @@ export function newChannel(): string {
     .join('');
   return frame({
     title: 'New channel',
-    body: `<p class="hint">Members are fixed when you create it. People can leave, but nobody can be added later.</p><div class="list">${opts}</div><label>Name (only you see it)<input id="chname"></label>`,
+    body: `<p class="hint">Members are fixed when you create it. People can leave, but nobody can be added later.</p><div class="list">${opts}</div><label>Name<input id="chname"></label>`,
     footer: btn('Create channel', 'make-channel', '', 'primary'),
   });
 }
@@ -174,25 +192,40 @@ export const convActions: Record<string, Action> = {
   // open can't lose the chosen file.
   attach: () => document.getElementById('file')?.click(),
   download: ({ d }) => guarded(() => A.blobUrl(d.conv!, unhex(d.hash!), d.mime!, d.fkey ? unhex(d.fkey) : undefined)),
+  // Fires on change (the field loses focus, or Enter): saved as typed.
   rename: ({ s }) =>
     guarded(async () => {
       if (s.t !== 'info') return;
-      const c = app.convs.get(s.conv)!;
+      const c = app.convs.get(s.conv);
+      if (!c || !val('rename').trim()) return;
       if (c.kind === 1) await A.renameContact(c.peer!, val('rename'));
       else await A.renameChannel(c.id, val('rename'));
-      A.notify('Saved.');
     }),
+  'delete-contact': ({ s }) => {
+    const c = s.t === 'info' ? app.convs.get(s.conv) : undefined;
+    if (!c?.peer) return;
+    const name = A.convTitle(c);
+    if (!confirm(`Delete ${name}? Your conversation with them and its attachments are erased on all your devices, and they can’t reach you unless you exchange a new invite. Channels you share stay.`)) return;
+    return guarded(async () => {
+      await A.deleteContact(c.peer!);
+      reset();
+      A.notify(`${name} was deleted.`);
+    });
+  },
   'toggle-rr': ({ el, s }) => (s.t === 'info' ? A.setReadReceipts(s.conv, (el as HTMLInputElement).checked) : undefined),
   'share-hub': ({ el, s }) => {
     const peer = s.t === 'info' ? app.convs.get(s.conv)?.peer : undefined;
     return peer ? guarded(() => A.setShareHub(peer, (el as HTMLInputElement).checked)) : undefined;
   },
-  leave: ({ s }) =>
-    guarded(async () => {
-      if (s.t !== 'info') return;
+  // C4: once left, the channel is gone from the list (and every own device).
+  leave: ({ s }) => {
+    if (s.t !== 'info') return;
+    if (!confirm('Leave this channel? It disappears from your list, and you can’t come back.')) return;
+    return guarded(async () => {
       await A.leaveChannel(s.conv);
-      close(s);
-    }),
+      reset();
+    });
+  },
   private: ({ d, s }) =>
     guarded(async () => {
       if (s.t !== 'info') return;
@@ -211,7 +244,7 @@ export const convActions: Record<string, Action> = {
   'make-channel': ({ s }) =>
     guarded(async () => {
       const members = [...document.querySelectorAll<HTMLInputElement>('input[name=member]:checked')].map((x) => x.value);
-      if (members.length < 2) throw new Error('Pick at least two contacts.');
+      if (members.length < MIN_CHANNEL_CONTACTS) throw new Error('Pick at least one contact.');
       try {
         swap(s, { t: 'conv', id: await A.createChannel(members, val('chname')) });
       } catch (err) {

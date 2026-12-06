@@ -194,6 +194,6 @@ export async function cancelJoin(): Promise<void> {
 export async function wipeDevice(reason: string): Promise<void> {
   for (const c of app.hubs.values()) c.close();
   await db.wipe();
-  localStorage.setItem('saymore-wiped', reason);
+  if (reason) localStorage.setItem('saymore-wiped', reason);
   location.reload();
 }

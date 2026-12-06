@@ -11,6 +11,8 @@ export * from './invites.ts';
 export * from './files.ts';
 export * from './sharing.ts';
 export * from './calls.ts';
+export * from './signals.ts';
+export * from './presence.ts';
 export * from '../net/hubs.ts';
 export { InviteKind, type Invite, type Ticket, decodeInvite } from '../proto/link.ts';
 export { Role, isSuspended, quorum, votingKeys, type Op } from '../proto/pool.ts';

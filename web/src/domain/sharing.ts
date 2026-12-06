@@ -32,6 +32,8 @@ on('load', async () => {
   app.primaryHub = (await db.get<string>('kv', 'primary-hub')) ?? '';
 });
 
+const adopting = new Map<string, number>();
+
 async function setOwner(hub: string, pool: string): Promise<void> {
   if (app.hubOwners[hub] === pool) return;
   app.hubOwners = { ...app.hubOwners, [hub]: pool };
@@ -82,6 +84,8 @@ export async function takeGrant(conv: Conv, msg: Msg, on: boolean): Promise<void
 }
 
 export async function setHubUse(hub: string, on: boolean): Promise<void> {
+  // Switched on: try at once, whatever an earlier attempt left.
+  if (on) adopting.delete(hub);
   app.disabledHubs = on ? app.disabledHubs.filter((h) => h !== hub) : [...new Set([...app.disabledHubs, hub])];
   await db.put('kv', 'disabled-hubs', app.disabledHubs);
   scheduleSync();
@@ -89,7 +93,6 @@ export async function setHubUse(hub: string, on: boolean): Promise<void> {
   changed();
 }
 
-const adopting = new Map<string, number>();
 
 let reconciling = false;
 

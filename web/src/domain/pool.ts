@@ -71,7 +71,9 @@ export function ownStatus(): 'ok' | 'joining' | 'suspended' | 'removed' {
 }
 
 /// Remote wipe (D13): a device removed from its pool erases its local data.
+let signingOut = false;
 export function checkOwnStatus(): void {
+  if (signingOut) return;
   if (ownStatus() === 'removed') void wipeDevice('This device was removed from your identity, so its data was erased.');
 }
 
@@ -244,6 +246,19 @@ export function convTickets(c: Conv): Ticket[] {
   const out: Ticket[] = [];
   for (const p of c.members) if (!c.left.includes(p) || p === myPool()) out.push(...ticketsOf(app.pools.get(p)?.st));
   return out;
+}
+
+/// Sign out (UX ST1): this device removes itself from the identity (a device may, alone), tells
+/// the hubs, and erases everything here. The last device ends the identity.
+export async function signOut(): Promise<void> {
+  signingOut = true;
+  const st = myState();
+  if (st && st.keys.some((k) => eq(k.key, myPub()))) {
+    await submitOp(await newOp({ t: 'remove', key: myPub() }));
+    // Give the hubs a moment to take the new log before this device goes.
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  await wipeDevice('');
 }
 
 /// Takes a hub out of this identity at once (any one device may, round 4).

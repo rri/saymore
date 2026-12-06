@@ -26,3 +26,6 @@ export const plural = (n: number, word: string): string => `${n} ${word}${n === 
 
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s: string): string => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
+
+/// ST4: a full timestamp in UTC: 2026-12-05 21:04:13 UTC.
+export const utcStamp = (ts: number): string => `${new Date(ts).toISOString().slice(0, 19).replace('T', ' ')} UTC`;

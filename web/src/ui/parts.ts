@@ -6,14 +6,14 @@
 //   groups highlighted (UX C3).
 // - `qr(text)`: a QR code of the text, or nothing if it doesn't fit.
 // - `share(link)`: Share… (primary, where the platform shares) and Copy.
-// - `guarded(fn)`: runs an action with the footer disabled (P10); its error becomes an error
-//   notice with the failing step's message.
+// - `guarded(fn)`: runs an action with its own buttons disabled (P10); its error becomes an
+//   error notice with the failing step's message.
 // Tests: tests/unit/ui.test.mjs (hashRows), browser tests.
 
 import * as A from '../domain/api.ts';
 import { renderQrCodeSvg } from '../media/qr.ts';
 import { sigilSvg } from '../media/sigil.ts';
-import { btn, esc, setBusy } from './dom.ts';
+import { btn, esc, markBusy } from './dom.ts';
 import type { Screen } from './nav.ts';
 
 export const sigil = (pool: string, px = 40): string => sigilSvg(pool, px);
@@ -51,12 +51,12 @@ export interface Ctx {
 export type Action = (c: Ctx) => unknown;
 
 export async function guarded(fn: () => Promise<unknown>): Promise<void> {
-  setBusy(true);
+  markBusy(true);
   try {
     await fn();
   } catch (e) {
     A.notify((e as Error).message || String(e), 'error');
   } finally {
-    setBusy(false);
+    markBusy(false);
   }
 }

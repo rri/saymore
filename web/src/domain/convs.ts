@@ -61,6 +61,7 @@ function subscribeAll(c: HubConn): void {
 
 async function onConv(c: HubConn, f: Frame): Promise<void> {
   const id = hex(f.vals[0] as Bytes);
+  if (isGone(id, f.vals[1] === 1 ? hex(f.vals[2] as Bytes) : undefined)) return;
   let conv = app.convs.get(id);
   if (f.vals[1] === 1) {
     const peer = hex(f.vals[2] as Bytes);
@@ -114,14 +115,12 @@ export function scheduleSync(): void {
     if (!app.convs.has(selfConvId())) return;
     const contacts: Record<string, string> = {};
     for (const c of app.contacts.values()) if (c.name !== 'New contact') contacts[c.pool] = c.name;
-    const channels: Record<string, string> = {};
-    for (const c of app.convs.values()) if (c.kind === 2 && c.name) channels[c.id] = c.name;
-    void send(selfConvId(), { t: 'sync', data: utf8(JSON.stringify({ contacts, channels, me: app.profile, devices: app.deviceNames, disabledHubs: app.disabledHubs })) });
+    void send(selfConvId(), { t: 'sync', data: utf8(JSON.stringify({ contacts, me: app.profile, devices: app.deviceNames, disabledHubs: app.disabledHubs, gone: app.gone })) });
   }, 500);
 }
 
 export async function applySync(data: Bytes): Promise<void> {
-  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile; devices?: Record<string, string>; disabledHubs?: string[] };
+  let v: { contacts?: Record<string, string>; channels?: Record<string, string>; me?: Profile; devices?: Record<string, string>; disabledHubs?: string[]; gone?: { convs?: unknown; pools?: unknown } };
   try {
     v = JSON.parse(new TextDecoder().decode(data));
   } catch {
@@ -132,12 +131,9 @@ export async function applySync(data: Bytes): Promise<void> {
     const ct = app.contacts.get(pool);
     if (ct?.name !== name) await saveContact({ pool, name: name.slice(0, 100), added: ct?.added ?? Date.now() }, false);
   }
-  for (const [id, name] of Object.entries(v.channels ?? {})) {
-    const c = app.convs.get(id);
-    if (c && typeof name === 'string' && c.name !== name) await saveConv({ ...c, name: name.slice(0, 100) });
-  }
   if (v.devices && typeof v.devices === 'object') await addDeviceNames(v.devices);
   if (Array.isArray(v.disabledHubs)) await takeDisabledHubs(v.disabledHubs);
+  await takeGone(v.gone);
   if (v.me && typeof v.me.name === 'string' && typeof v.me.ts === 'number' && v.me.ts > app.profile.ts) {
     app.profile = { name: v.me.name.slice(0, 100), ts: v.me.ts };
     await db.put('kv', 'profile', app.profile);
@@ -152,10 +148,73 @@ export async function saveConv(c: Conv): Promise<void> {
   changed();
 }
 
+/// Any member renames a channel for everyone (sealed, the latest wins).
 export async function renameChannel(id: string, name: string): Promise<void> {
   const c = app.convs.get(id);
-  if (c) await saveConv({ ...c, name: name.trim() || undefined });
+  const n = name.trim().slice(0, 100);
+  if (!c || !n || n === c.name) return;
+  const m = await send(id, { t: 'channel-name', name: n });
+  // Taken in here too: this device doesn't process its own messages when they come back.
+  await saveConv({ ...c, name: n, nameTs: m.ts });
+}
+
+// ---- leaving and deleting: gone for good, on every own device ------------------------------------
+
+on('load', async () => {
+  const g = await db.get<{ convs: string[]; pools: string[] }>('kv', 'gone');
+  if (g) app.gone = g;
+});
+const isGone = (conv: string, peer?: string): boolean => app.gone.convs.includes(conv) || (!!peer && app.gone.pools.includes(peer));
+
+/// Forgets a conversation here: its messages, attachments and the conversation itself.
+async function forgetConv(id: string): Promise<void> {
+  for (const m of app.msgs.get(id) ?? []) {
+    await db.del('msgs', m.id);
+    const ct = m.plain;
+    if (ct?.t === 'attachment') await db.del('blobs', hex(ct.hash));
+  }
+  app.msgs.delete(id);
+  app.convs.delete(id);
+  app.incomingCalls.delete(id);
+  await db.del('convs', id);
+}
+
+/// Takes in what another own device left or deleted.
+export async function takeGone(g: { convs?: unknown; pools?: unknown } | undefined): Promise<void> {
+  const ok = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
+  const convs = Array.isArray(g?.convs) ? g!.convs.filter(ok) : [];
+  const pools = Array.isArray(g?.pools) ? g!.pools.filter(ok) : [];
+  const next = { convs: [...new Set([...app.gone.convs, ...convs])], pools: [...new Set([...app.gone.pools, ...pools])] };
+  if (next.convs.length === app.gone.convs.length && next.pools.length === app.gone.pools.length) return;
+  app.gone = next;
+  await db.put('kv', 'gone', app.gone);
+  for (const id of next.convs) if (app.convs.has(id)) await forgetConv(id);
+  for (const p of next.pools) if (app.contacts.has(p)) await forgetContact(p);
+  changed();
+}
+
+async function forgetContact(pool: string): Promise<void> {
+  for (const c of [...app.convs.values()]) if (c.kind === 1 && c.peer === pool) await forgetConv(c.id);
+  app.contacts.delete(pool);
+  await db.del('contacts', pool);
+}
+
+/// UX C3: the contact, the 1:1 and its attachments are erased on all own devices; shared
+/// channels stay. Hub sharing with them stops.
+export async function deleteContact(pool: string): Promise<void> {
+  if (app.contacts.get(pool)?.shareHub) await (await import('./sharing.ts')).setShareHub(pool, false);
+  app.gone = { ...app.gone, pools: [...new Set([...app.gone.pools, pool])] };
+  await db.put('kv', 'gone', app.gone);
+  await forgetContact(pool);
   scheduleSync();
+  changed();
+}
+
+/// A contact made again (a new invite either way) is no longer deleted.
+export async function unforget(pool: string): Promise<void> {
+  if (!app.gone.pools.includes(pool)) return;
+  app.gone = { ...app.gone, pools: app.gone.pools.filter((p) => p !== pool) };
+  await db.put('kv', 'gone', app.gone);
 }
 
 async function onMessage(c: HubConn, convId: string, cursor: number, bytes: Bytes): Promise<void> {
@@ -230,6 +289,11 @@ async function takeContent(conv: Conv, msg: Msg, c2: Content, fromHub: boolean):
     }
   } else if (c2.t === 'leave') {
     if (!conv.left.includes(msg.pool)) conv.left.push(msg.pool);
+  } else if (c2.t === 'channel-name') {
+    if (conv.kind === 2 && msg.ts >= (conv.nameTs ?? 0)) {
+      conv.name = c2.name;
+      conv.nameTs = msg.ts;
+    }
   } else if (c2.t === 'keys') {
     /* taken in by openContent */
   } else if (c2.t === 'hub-grant') {
@@ -363,9 +427,8 @@ export async function createChannel(members: string[], name: string): Promise<st
   const sig = await sign(TAG_ROSTER, rosterBody(ro));
   const bytes = encodeRoster({ ...ro, sig });
   const id = hex(checkRoster(bytes));
-  const conv: Conv = { id, kind: 2, roster: hex(bytes), members: all.map(hex), left: [], name: name.trim() || undefined, cursors: {}, unread: 0, last: ro.ts };
+  const conv: Conv = { id, kind: 2, roster: hex(bytes), members: all.map(hex), left: [], cursors: {}, unread: 0, last: ro.ts };
   await saveConv(conv);
-  if (conv.name) scheduleSync();
   // Every member pool's hubs may serve it; give them the roster and the members' pool logs.
   for (const h of [...app.hubs.values()].filter((x) => x.state === 'open' && x.member)) {
     if (!convTickets(conv).some((t) => hex(t.hub) === h.key)) continue;
@@ -377,16 +440,18 @@ export async function createChannel(members: string[], name: string): Promise<st
     h.send({ t: F.SUB, vals: [unhex(id), 0] });
   }
   connectHubs();
+  if (name.trim()) await renameChannel(id, name);
   return id;
 }
 
+/// Leaves a channel for good: the leave goes out, then the channel is gone from every own device.
 export async function leaveChannel(id: string): Promise<void> {
   await send(id, { t: 'leave' });
-  const c = app.convs.get(id);
-  if (c && !c.left.includes(myPool())) {
-    c.left.push(myPool());
-    await saveConv(c);
-  }
+  app.gone = { ...app.gone, convs: [...new Set([...app.gone.convs, id])] };
+  await db.put('kv', 'gone', app.gone);
+  await forgetConv(id);
+  scheduleSync();
+  changed();
 }
 
 /// Offers a private chat to one channel member (D12): an invite bound to their pool.

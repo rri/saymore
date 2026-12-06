@@ -301,7 +301,7 @@ function results(r: Results): string {
 
 function steps(): string {
   const now = step();
-  const items = ['Scan one device’s code with saymore’s camera on the other', 'Flip both cards and scan the other way', 'Done'];
+  const items = ['Scan this code using the app', 'Flip the card and scan the other way', 'Done'];
   return `<ol class="steps">${items.map((t, i) => `<li class="${i + 1 < now ? 'past' : i + 1 === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
 }
 
@@ -317,7 +317,7 @@ function draw(): void {
     body = '<p>Recovery code: <b>not set</b></p><p class="hint">Your identity needs a recovery code before a second device joins.</p>';
   } else {
     const say = fx.busy ? 'Taking in what was fetched…' : fx.flipped ? 'Point this camera at the code on your other device.' : fx.mode === 'link'
-        ? 'On the new device, open saymore.fyi, choose “I already use saymore on another device”, and point its camera at this code.'
+        ? 'On the new device, open saymore.fyi, choose “Link to my existing identity on another device”, and point its camera at this code.'
         : 'On your other device, open saymore, tap the camera button and point it at this code.';
     const card = finished
       ? ''

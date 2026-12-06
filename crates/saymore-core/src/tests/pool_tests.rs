@@ -420,3 +420,36 @@ fn box_keys_are_set_by_one_active_device() {
     let ops = decode_log(&encode_log(&log.ops)).unwrap();
     assert_eq!(ops, log.ops);
 }
+
+#[test]
+fn a_removed_hub_may_return_and_a_device_may_leave_alone() {
+    let mut log = two_device_pool();
+    let add = OpKind::AddKey {
+        key: pk(41),
+        role: Role::Hub,
+    };
+    log.push(3000, add.clone(), &[1, 41]).unwrap();
+    log.push(3001, OpKind::RemoveKey { key: pk(41) }, &[1])
+        .unwrap();
+    let st = log.push(3002, add, &[2, 41]).unwrap();
+    assert!(st.is_active(&pk(41), Role::Hub), "the shared hub is back");
+    // A removed device never returns.
+    let st = log
+        .push(3003, OpKind::RemoveKey { key: pk(2) }, &[2])
+        .unwrap();
+    assert!(
+        !st.is_active(&pk(2), Role::Device),
+        "device 2 signed itself out"
+    );
+    assert_eq!(
+        log.push(
+            3004,
+            OpKind::AddKey {
+                key: pk(2),
+                role: Role::Device
+            },
+            &[1, 2]
+        ),
+        Err(Error::BadValue)
+    );
+}

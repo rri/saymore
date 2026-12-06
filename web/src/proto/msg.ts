@@ -5,7 +5,8 @@
 // - Message = conv[32] pool[32] author[32] ts:u64 content sig[64] under TAG_MSG; its ID is
 //   BLAKE3 of everything but the signature (computed by the core).
 // - Content kinds: 1 text, 2 attachment, 3 delivered, 4 read, 5 leave, 6 private invite, 7 sync,
-//   8 sealed, 9 keys; inside sealed content only: 10 attachment with its file key, 11 hub grant.
+//   8 sealed, 9 keys; inside sealed content only: 10 attachment with its file key, 11 hub grant,
+//   12 channel name.
 // - `envelope(m)` = conv ‖ pool ‖ author ‖ ts: the associated data of sealed content (D41).
 // - Roster = creator[32] count member[32]* ts:u64 nonce[16] signer[32] sig[64] under TAG_ROSTER.
 // Tests: tests/unit/wire.test.mjs.
@@ -26,7 +27,9 @@ export type Content =
   | { t: 'sync'; data: Bytes }
   | { t: 'sealed'; kid: Bytes; nonce: Bytes; ct: Bytes }
   | { t: 'keys'; kid: Bytes; eph: Bytes; wraps: [Bytes, Bytes, Bytes][] }
-  | { t: 'hub-grant'; on: boolean };
+  | { t: 'hub-grant'; on: boolean }
+  /// A channel's name, set by any member; the latest wins (sealed, channels only).
+  | { t: 'channel-name'; name: string };
 
 export interface Envelope {
   conv: Bytes;
@@ -74,6 +77,9 @@ function writeContent(w: Writer, c: Content): void {
     case 'hub-grant':
       w.u8(11).u8(c.on ? 1 : 0);
       break;
+    case 'channel-name':
+      w.u8(12).str(c.name);
+      break;
   }
 }
 
@@ -109,6 +115,8 @@ function readContent(r: Reader): Content {
       return { t: 'attachment', hash: r.fixed(32), size: r.u64(), mime: r.str(), name: r.str(), key: r.fixed(32) };
     case 11:
       return { t: 'hub-grant', on: r.u8() === 1 };
+    case 12:
+      return { t: 'channel-name', name: r.str().slice(0, 100) };
     default:
       throw new WireError('content kind');
   }

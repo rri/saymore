@@ -2,7 +2,10 @@
 /* Module styles — the look (UX_SPEC §1–2): checked by tests/visual/states.spec.mjs (layout,
    touch sizes, contrast in light and dark) and tests/e2e/spec.spec.mjs (F5, H1, C1).
    One phone-sized column (§10.1). Every space and size comes from the scales below: spacing on a
-   4 px grid (--s*), touch targets of 48 px (--tap), two radii, one column width. */
+   4 px grid (--s*), touch targets of 48 px (--tap), two radii, one column width.
+   Spacing rules: space separates groups, never items of one group. Icon buttons are one size
+   (--icon, 44 px, the minimum target) holding a 24 px glyph, sit --s1 apart, and show their
+   extent on hover and press; text starts --s2 after an icon; the bar's edges are --s2 in. */
 :root {
   --s1: 0.25rem;
   --s2: 0.5rem;
@@ -11,6 +14,8 @@
   --s6: 1.5rem;
   --s8: 2rem;
   --tap: 3rem;
+  --icon: 2.75rem;
+  --glyph: 1.5rem;
   --r: 0.75rem;
   --r-s: 0.5rem;
   --column: 30rem;
@@ -83,17 +88,19 @@ button.primary, a.button.primary { background: var(--accent); color: var(--accen
 /* F5: hovering keeps a primary button's colour (only darker), so its text stays readable. */
 button.primary:hover:not(:disabled), a.button.primary:hover { background: var(--accent); filter: brightness(0.9); }
 button.danger { color: var(--danger); }
-button.icon { background: none; border: none; min-width: var(--tap); padding: 0; font-size: 1.375rem; line-height: 1; color: var(--fg); }
-button.icon svg { width: 1.5rem; height: 1.5rem; }
-button.icon:hover:not(:disabled) { background: var(--hover); }
-button.icon.back { font-size: 2rem; }
+button.icon { background: none; border: none; width: var(--icon); height: var(--icon); min-width: var(--icon); min-height: var(--icon); padding: 0; border-radius: 50%; flex: none; color: var(--fg); }
+button.icon svg { width: var(--glyph); height: var(--glyph); display: block; }
+button.icon .sigil { width: 2rem; height: 2rem; }
+button.icon:hover:not(:disabled), button.icon:active:not(:disabled) { background: var(--hover); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---- the screen: a bar, a scrolling body, a footer of actions ---- */
 .app { height: 100%; max-width: var(--column); margin: 0 auto; background: var(--bg); border-inline: var(--line-w) solid var(--line); }
 .screen { height: 100%; display: flex; flex-direction: column; }
-.bar { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: calc(var(--tap) + var(--s4)); padding: var(--s2); border-bottom: var(--line-w) solid var(--line); }
-.bar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding-inline: var(--s2); }
+.bar { flex: none; display: flex; align-items: center; gap: var(--s1); min-height: calc(var(--tap) + var(--s4)); padding: var(--s2); border-bottom: var(--line-w) solid var(--line); }
+.bar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s2); }
+.bar > .back + .bar-title { padding-inline-start: 0; }
+.bar h1 { line-height: 1.25; }
 .bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .bar-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-brand { display: inline-flex; align-items: center; gap: var(--s2); }
@@ -157,6 +164,9 @@ pre.cmds { font-family: var(--mono); background: var(--panel); padding: var(--s3
 .day, .event { align-self: center; font-size: 0.8125rem; color: var(--muted); margin: var(--s2) 0; }
 .att { max-width: 100%; max-height: 22rem; border-radius: var(--r-s); display: block; }
 .composer { display: flex; gap: var(--s2); align-items: flex-end; }
+.composer > button.icon { margin-inline-end: calc(var(--s1) - var(--s2)); align-self: center; }
+.msg.sending { opacity: 0.85; }
+.msg.sending progress { width: 100%; height: var(--s2); display: block; margin: var(--s1) 0; }
 .composer textarea { min-height: var(--tap); max-height: 9rem; }
 
 /* ---- the sync screen: steps, a flippable card, results ---- */

@@ -60,6 +60,13 @@ test('a contact shares a hub; two people without hubs talk through it', async ()
   await expect(alice.locator('.hub')).toContainText('Shared by Bob', { timeout: 60_000 });
   await expect(alice.locator('.hub')).toContainText('in use', { timeout: 60_000 });
 
+  // Switched off, then on again: the hub returns (a removed hub key may come back, D42).
+  await alice.uncheck('[data-action=use-hub]');
+  await expect(alice.locator('.hub')).toContainText('not used', { timeout: 30_000 });
+  await alice.check('[data-action=use-hub]');
+  await expect(alice.locator('.hub')).toContainText('in use', { timeout: 60_000 });
+  await expect(alice.locator('.toast.error')).toHaveCount(0);
+
   // Alice now invites Carol, who has no hub: the invite carries Bob's hub.
   const carolLink = await invite(alice, 'Carol');
   const carol = await newUser('carol');

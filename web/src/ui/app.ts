@@ -14,7 +14,7 @@ import { newRecoveryCode } from '../crypto/keys.ts';
 import * as A from '../domain/api.ts';
 import { app, subscribe } from '../domain/state.ts';
 import { cameraAttached } from '../media/camera.ts';
-import { mount, rerender, slot } from './dom.ts';
+import { actionStarting, mount, rerender, slot } from './dom.ts';
 import { frame, toasts, ui } from './frame.ts';
 import { type Screen, onChange, onEnter, onLeave, pop, push, stack, top } from './nav.ts';
 import { type Action, type Ctx, guarded } from './parts.ts';
@@ -123,6 +123,7 @@ async function act(el: HTMLElement, e: Event): Promise<void> {
   const fn = actions[el.dataset.action!];
   if (!fn) return;
   const ctx: Ctx = { el, e, d: el.dataset, s: top() };
+  actionStarting(el.dataset.action!);
   await fn(ctx);
 }
 
@@ -151,7 +152,8 @@ export function start(root: HTMLElement): void {
   });
   root.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
-    if (!el || el.tagName === 'FORM' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'checkbox')) return;
+    // Fields act on change (checkboxes, selects, names that save as typed), forms on submit.
+    if (!el || ['FORM', 'SELECT', 'INPUT', 'TEXTAREA'].includes(el.tagName)) return;
     void act(el, e);
   });
   // One file input for the app's life, outside the rendered page: a render while the file

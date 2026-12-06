@@ -119,7 +119,7 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await expect(outcome(alice2, 'identity')).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
   for (const item of ['contacts', 'recent']) await expect(outcome(alice2, item)).toHaveAttribute('data-outcome', 'ok');
   // Step 2: the new device now shows its own code; the old one flips to its camera.
-  await expect(alice2.locator('.steps li.now')).toContainText('Flip both cards');
+  await expect(alice2.locator('.steps li.now')).toContainText('Flip the card');
   await film(alice2, aliceCam);
   await alice.click('[data-sx=flip]');
   // Both have fetched; the direct connection carries the rest, both ways.

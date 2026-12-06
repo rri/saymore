@@ -15,7 +15,7 @@
 // Tests: tests/unit/callcrypt.test.mjs, tests/e2e/flow.spec.mjs, tests/e2e/spec.spec.mjs.
 
 import { type FrameKeys, type Stats, frameTransform } from '../crypto/callframes.ts';
-import { type Bytes, concat, hex, unhex } from '../lib/bytes.ts';
+import { type Bytes, hex, unhex } from '../lib/bytes.ts';
 import type { HubConn } from '../net/hubconn.ts';
 import { convHubs } from '../net/hubs.ts';
 import { handle } from '../net/router.ts';
@@ -23,7 +23,8 @@ import type { Frame } from '../proto/frame.ts';
 import * as F from '../proto/frames.ts';
 import { Role, isSuspended } from '../proto/pool.ts';
 import { myPool, myPub } from './identity.ts';
-import { callKeys, openBytes, sealBytes } from './keyring.ts';
+import { callKeys } from './keyring.ts';
+import { onSignal, sendSignal as signal } from './signals.ts';
 import { ownTickets } from './pool.ts';
 import { type Conv, app, changed, on } from './state.ts';
 
@@ -131,18 +132,6 @@ async function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: bo
 const peerDeviceKeys = (conv: Conv): Bytes[] =>
   conv.members.filter((m) => m !== myPool()).flatMap((p) => (app.pools.get(p)?.st.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(app.pools.get(p)!.st, k.key)).map((k) => k.key));
 
-/// A call signal to one device, through a hub: sealed under the conversation key (D46), so the
-/// hub can neither read nor change it (a changed SDP fingerprint would let it intercept a
-/// direct call). Format: conv[32] ‖ key id[16] ‖ nonce[12] ‖ ciphertext; the associated data is
-/// the conversation, sender device and recipient device.
-function signal(hub: HubConn, to: Bytes, kind: string, body: { conv: string; sdp?: string; video?: boolean }): void {
-  const conv = app.convs.get(body.conv);
-  if (!conv) return;
-  const cid = unhex(conv.id);
-  void sealBytes(conv, new TextEncoder().encode(`${kind}:${JSON.stringify(body)}`), concat(cid, myPub(), to))
-    .then(({ kid, nonce, ct }) => hub.send({ t: F.SIGNAL, vals: [to, concat(cid, kid, nonce, ct)] }))
-    .catch((e) => console.warn('signal:', e));
-}
 
 async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
   const pc = await newCallPc(conv, hub, local, video);
@@ -217,23 +206,7 @@ function onCallState(f: Frame): void {
   changed();
 }
 
-async function onSignal(c: HubConn, from: Bytes, fromPool: string, sealed: Bytes): Promise<void> {
-  if (sealed.length < 32 + 16 + 12 + 16) return;
-  const sconv = app.convs.get(hex(sealed.subarray(0, 32)));
-  if (!sconv || !sconv.members.includes(fromPool)) return;
-  const data = await openBytes(sconv, sealed.subarray(32, 48), sealed.subarray(48, 60), sealed.subarray(60), concat(sealed.subarray(0, 32), from, myPub()));
-  if (!data) return;
-  const text = new TextDecoder().decode(data);
-  const i = text.indexOf(':');
-  const kind = text.slice(0, i);
-  let body: { conv: string; sdp?: string; video?: boolean };
-  try {
-    body = JSON.parse(text.slice(i + 1));
-  } catch {
-    return;
-  }
-  const conv = app.convs.get(body.conv);
-  if (!conv || conv !== sconv) return;
+async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: Conv, body: { conv: string; sdp?: string; video?: boolean }, c: HubConn): Promise<void> {
   if (kind === 'call' || kind === 'dcall') {
     if (app.call?.conv === conv.id) return;
     app.incomingCalls.set(conv.id, { from: fromPool, ts: Date.now(), fromKey: from, offer: kind === 'dcall' ? body.sdp : undefined, video: body.video });
@@ -272,6 +245,7 @@ export function endCall(): void {
 on('hub-closed', (c: HubConn) => {
   if (app.call?.hub === c.key) endCall();
 });
-handle(F.SIGNAL_FROM, (c, f) => void onSignal(c, f.vals[0] as Bytes, hex(f.vals[1] as Bytes), f.vals[2] as Bytes));
+for (const kind of ['call', 'dcall', 'danswer', 'dfallback'])
+  onSignal(kind, (c, from, fromPool, conv, body) => onCallSignal(kind, from, fromPool, conv, body as { conv: string; sdp?: string; video?: boolean }, c));
 handle(F.CALL_SDP, (c, f) => onCallSdp(c, f));
 handle(F.CALL_STATE, (_c, f) => onCallState(f));

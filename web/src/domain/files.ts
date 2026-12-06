@@ -25,29 +25,82 @@ import { app, changed } from './state.ts';
 
 export const MAX_ATTACHMENT = 100 * 1024 * 1024;
 
-export async function sendFile(convId: string, file: File): Promise<void> {
+/// Photos larger than this (either side) are scaled down before sending, as messengers do.
+const MAX_SIDE = 2560;
+
+/// A large still image scaled to fit MAX_SIDE, as JPEG; anything else unchanged.
+async function shrink(file: File): Promise<File> {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 1_500_000 || typeof createImageBitmap !== 'function') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.type === 'image/jpeg') return file;
+    const c = new OffscreenCanvas(Math.round(bmp.width * scale), Math.round(bmp.height * scale));
+    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.86 });
+    return blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch {
+    return file;
+  }
+}
+
+/// Uploads one file to one hub in chunks, reporting progress.
+async function upload(h: HubConn, hash: Bytes, data: Bytes, progress: (done: number) => void): Promise<void> {
+  for (let off = 0; off < data.length || off === 0; off += F.CHUNK) {
+    await h.drain();
+    if (!h.send({ t: F.BLOB_PUT, vals: [hash, off, data.length, data.subarray(off, off + F.CHUNK)] })) throw new Error('The hub connection closed.');
+    progress(Math.min(off + F.CHUNK, data.length));
+    if (data.length === 0) break;
+  }
+}
+
+/// UX C2: the file shows at once as on its way, goes to every hub of the conversation in
+/// parallel, and its message is sent as soon as one hub has all of it.
+export async function sendFile(convId: string, picked: File): Promise<void> {
   const conv = app.convs.get(convId)!;
   const hubs = convHubs(conv);
   if (!hubs.length) throw new Error('No hub for this conversation is online.');
-  if (file.size > MAX_ATTACHMENT) throw new Error('Files can be up to 100 MB.');
-  const plain = new Uint8Array(await file.arrayBuffer());
-  // Encrypted under its own key (D41); the hub stores and checks the ciphertext's hash.
-  const { key: fileKey, ct: data } = await sealFile(plain);
-  const hash = blake3(data);
-  const key = hex(hash);
-  app.transfers.set(key, { done: 0, total: data.length });
-  await db.put('blobs', key, new Blob([plain], { type: file.type }));
-  for (const h of hubs) {
-    for (let off = 0; off < data.length || off === 0; off += F.CHUNK) {
-      await h.drain();
-      h.send({ t: F.BLOB_PUT, vals: [hash, off, data.length, data.subarray(off, off + F.CHUNK)] });
-      app.transfers.set(key, { done: Math.min(off + F.CHUNK, data.length), total: data.length });
-      changed();
-      if (data.length === 0) break;
-    }
+  if (picked.size > MAX_ATTACHMENT) throw new Error('Files can be up to 100 MB.');
+  const id = `up-${Date.now()}-${Math.random()}`;
+  app.uploads.set(id, { conv: convId, name: picked.name, done: 0, total: picked.size, ts: Date.now() });
+  changed();
+  try {
+    const file = await shrink(picked);
+    const plain = new Uint8Array(await file.arrayBuffer());
+    // Encrypted under its own key (D41); the hub stores and checks the ciphertext's hash.
+    const { key: fileKey, ct: data } = await sealFile(plain);
+    const hash = blake3(data);
+    await db.put('blobs', hex(hash), new Blob([plain], { type: file.type }));
+    const done = new Map<HubConn, number>();
+    const report = (): void => {
+      const u = app.uploads.get(id);
+      if (u) {
+        u.total = data.length;
+        u.done = Math.max(0, ...done.values());
+        changed();
+      }
+    };
+    let sent = false;
+    const announce = async (): Promise<void> => {
+      if (sent) return;
+      sent = true;
+      app.uploads.delete(id);
+      await send(convId, { t: 'attachment', hash, size: plain.length, mime: file.type || 'application/octet-stream', name: file.name, key: fileKey });
+    };
+    const results = await Promise.allSettled(
+      hubs.map(async (h) => {
+        await upload(h, hash, data, (n) => {
+          done.set(h, n);
+          report();
+        });
+        await announce();
+      }),
+    );
+    if (!sent) throw (results.find((r) => r.status === 'rejected') as PromiseRejectedResult)?.reason ?? new Error('The file couldn’t be sent.');
+  } finally {
+    app.uploads.delete(id);
+    changed();
   }
-  app.transfers.delete(key);
-  await send(convId, { t: 'attachment', hash, size: plain.length, mime: file.type || 'application/octet-stream', name: file.name, key: fileKey });
 }
 
 /// Whether `data`, a file as the user sees it, is the attachment named by `hash` (the hash of

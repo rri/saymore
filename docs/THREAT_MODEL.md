@@ -81,7 +81,7 @@ matters), **O** open (tracked in PLAN §16).
 | T22 | A hub serves conversations to non-participants | M | Hub rule enforced on every frame; sessions of suspended keys dropped | e2e share/fetch |
 | T23 | A contact publishes a hub record that makes other hubs send packets elsewhere (reflection) | A | Couriers send one DTLS handshake per record change, at most every 10 minutes, for 7 days | — |
 | T24 | Network observers learn who uses which hub and when (AC1) | A | No anonymity layer; documented | — |
-| T25 | A hub or its owner learns metadata (AC2) | A | Shown on the sharing switch (D42); content sealed | UX C3, HB1 |
+| T25 | A hub or its owner learns metadata (AC2): who talks with whom, when, sizes, and when someone has the app open (presence signals, about once a minute) | A | Shown on the sharing switch (D42); content and presence signals sealed | UX C3, HB1 |
 
 ### 4.4 Code and the web
 

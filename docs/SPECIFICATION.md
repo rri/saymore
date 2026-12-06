@@ -34,8 +34,8 @@ op hash = BLAKE3(OpBody)          (signatures excluded, so co-signing doesn't ch
 | kind | payload | Signed by |
 |---|---|---|
 | 0 Genesis | key | the key (first op only; `prev` zero, `seq` 0) |
-| 1 AddKey | key, role (0 device, 1 hub) | device: quorum + the new key; hub: one voting device + the hub key |
-| 2 RemoveKey | key | device: quorum (the target excluded); hub: one voting device |
+| 1 AddKey | key, role (0 device, 1 hub) | device: quorum + the new key; hub: one voting device + the hub key (a removed hub may be added again; no other key is reused) |
+| 2 RemoveKey | key | device: quorum (the target excluded), or the device alone (signing out); hub: one voting device |
 | 3 Suspend | target | exactly one active, undisputed device |
 | 4 Contest | suspension op hash | exactly the suspension's target, before the window ends |
 | 5 Resolve | list of keys | exactly the recovery key, while a dispute exists |
@@ -94,7 +94,8 @@ id      = BLAKE3(Message without sig)
 | Keys | 9 | key id[16], eph[32], count (pool[32] box key[32] wrap[48])* (D41) |
 
 Inside `Sealed` only: `10` Attachment with its file key (hash[32] size:u64 mime name key[32]),
-and `11` HubGrant (`on:u8`, 1:1 only, D42).
+`11` HubGrant (`on:u8`, 1:1 only, D42), and `12` ChannelName (`str`, channels only; any member,
+the latest by `ts` wins).
 
 **Encryption (D41).** Every content but `Leave` and `Keys` is sealed on the author's device:
 `Sealed.bytes = AES-256-GCM(conversation key, nonce, content, associated data = conv ‖ pool ‖
@@ -241,6 +242,8 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   (no STUN), with the offer/answer relayed with `SIGNAL`; otherwise,
   and for channels, each device opens a call connection to the hub's SFU (`CALL_JOIN`, then
   renegotiation through `CALL_SDP`/`CALL_ANSWER`) on the same UDP port.
+- **Presence:** a `SIGNAL` of kind `here` to each contact device about every minute while the
+  app is open, sealed like call signals; a contact is online for 2.5 minutes after one arrives.
 - **Call signals (D46):** a `SIGNAL` payload is conv[32] ‖ key id[16] ‖ nonce[12] ‖ AES-256-GCM
   ciphertext of `kind:JSON` under the conversation key, with associated data conv ‖ sender
   device ‖ recipient device. Recipients drop anything that doesn't open.

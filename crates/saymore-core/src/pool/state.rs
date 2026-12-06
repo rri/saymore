@@ -182,7 +182,16 @@ impl PoolState {
         match &b.kind {
             OpKind::Genesis { .. } => return Err(Error::NotNext),
             OpKind::AddKey { key, role } => {
-                if *role == Role::Recovery || known(key) {
+                // A hub that was taken out may come back (a shared hub switched on again,
+                // D42); any other key is used once.
+                let returning_hub = *role == Role::Hub
+                    && s.key(key).is_none()
+                    && s.removed
+                        .iter()
+                        .any(|r| &r.key == key && r.role == Role::Hub)
+                    && s.recovery.as_ref() != Some(key)
+                    && !s.admits.iter().any(|a| &a.key == key);
+                if *role == Role::Recovery || (known(key) && !returning_hub) {
                     return Err(Error::BadValue);
                 }
                 if !signer_is(key) {
@@ -211,12 +220,16 @@ impl PoolState {
                     return Err(Error::BadValue);
                 };
                 only_signers(op, &s.voting(), None)?;
+                // A device may always remove itself, alone (signing out).
+                let leaving = info.role == Role::Device
+                    && matches!(op.sigs.as_slice(), [(k, _)] if k == key)
+                    && s.is_active(key, Role::Device);
                 let need = if info.role == Role::Hub {
                     1
                 } else {
                     s.quorum_excluding(Some(key))
                 };
-                if s.count_voting_signers(op, Some(key)) < need {
+                if !leaving && s.count_voting_signers(op, Some(key)) < need {
                     return Err(Error::NoQuorum);
                 }
                 s.remove_key(key, b.ts);

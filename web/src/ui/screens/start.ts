@@ -70,7 +70,7 @@ const welcome = (): string => `<div class="app"><div class="screen welcome">${up
   <main class="body"><div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
   <p class="tagline">/ stay connected with family and friends /</p>
   ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}</main>
-  <footer class="actions">${btn('I’m new — set me up', 'onb', 'data-step="create"', 'primary')}${btn('I already use saymore on another device', 'join')}</footer></div></div>`;
+  <footer class="actions">${btn('Set up a new identity on this device', 'onb', 'data-step="create"', 'primary')}${btn('Link to my existing identity on another device', 'join')}</footer></div></div>`;
 
 const setup = (): string =>
   single({

@@ -7,7 +7,7 @@ import { app } from '../../domain/state.ts';
 import { deviceLockAvailable, newRecoveryCode } from '../../crypto/keys.ts';
 import { sameCode } from '../../domain/rules.ts';
 import { hex, unhex } from '../../lib/bytes.ts';
-import { esc, isoDay, plural } from '../../lib/format.ts';
+import { esc, plural, utcStamp } from '../../lib/format.ts';
 import type { Ticket } from '../../proto/link.ts';
 import { btn, checkRow, navRow, val } from '../dom.ts';
 import { HUB_NEEDED, frame } from '../frame.ts';
@@ -28,13 +28,14 @@ export function settings(): string {
   const weeks = app.fetchSettings.weeks;
   const lock = settingsState.lockAvailable ? `Device lock ${A.lockKind() === 'device' ? 'on' : 'off'} · ` : '';
   return frame({
-    title: 'Settings',
+    title: 'Options',
     body: `<nav class="list">
       ${navRow('Profile', 'profile', esc(app.profile.name || 'No display name'))}
       ${navRow('Security', 'security', `${lock}Recovery code ${st?.recovery ? 'set' : 'not set'}`)}
       ${navRow('Devices', 'devices', plural(devs, 'device'))}
       ${navRow('Sync preferences', 'prefs', `Recent conversations: ${weeks ? plural(weeks, 'week') : 'everything'}`)}
       ${navRow('Hubs', 'hubs', hubs ? plural(hubs, 'hub') : 'None')}
+      <button type="button" class="row nav danger" data-action="sign-out"><span class="row-text"><span>Sign out</span><span class="sub">Remove this device from your identity and erase it</span></span></button>
     </nav>`,
   });
 }
@@ -73,7 +74,8 @@ export function devices(): string {
       const h = hex(k.key);
       const mine = A.eq(k.key, A.myPub());
       const end = mine ? '<span class="this">(this device)</span>' : A.isSuspended(st, k.key) ? '<span class="this">suspended</span>' : btn('Suspend', 'suspend', `data-key="${h}"`, 'danger');
-      return `<li class="row"><span class="row-text"><span><code class="date">${isoDay(k.added)}</code> ${esc(app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`)}</span></span>${end}</li>`;
+      // ST4: when it was added (date, time, UTC), then which device.
+      return `<li class="row"><span class="row-text"><code class="date">${utcStamp(k.added)}</code><span>${esc(app.deviceNames[h] ?? `Device ${h.slice(0, 4)}`)}</span></span>${end}</li>`;
     })
     .join('');
   const others = devs.some((k) => !A.eq(k.key, A.myPub()) && !A.isSuspended(st, k.key));
@@ -111,15 +113,19 @@ export function hubs(): string {
       <div class="pair-row">${adm ? btn('Save', 'hub-save', `data-key="${k}"`) : s === 'open' ? btn('Details', 'hub-admin', `data-key="${k}"`) : ''}${btn('Remove', 'hub-remove', `data-key="${k}"`, 'danger')}</div></li>`;
   };
   const rows = [...inUse.map((t) => row(t, A.sharedBy(hex(t.hub)), true)), ...offered.map((o) => row(o.ticket, o.from, false))].join('');
-  return frame({
-    title: 'Hubs',
-    body: `${rows ? `<ul class="list">${rows}</ul>` : `<p>${HUB_NEEDED}</p>`}
+  // HB1: someone with their own hub sees it and nothing about installing one; everyone else,
+  // shared hubs or not, gets the full explanation and the download.
+  const owns = A.ownedHubs().length > 0;
+  const install = `<p>${HUB_NEEDED}</p>
       <h2>Install a hub</h2>
       <p>On the Linux computer, unpack the download, then run:</p>
       <pre class="cmds">sudo ./install.sh
 sudo -u saymore-hub saymore-hub pair</pre>
-      <p>Scan the code it prints with saymore’s camera button, or open the link it prints.</p>`,
-    footer: `<a class="button primary" href="${RELEASES}/saymore-hub-x86_64-linux.tar.gz" download>Download for x86-64</a><a class="button" href="${RELEASES}/saymore-hub-aarch64-linux.tar.gz" download>Download for ARM64</a>`,
+      <p>Scan the code it prints with saymore’s camera button, or open the link it prints.</p>`;
+  return frame({
+    title: 'Hubs',
+    body: `${rows ? `<ul class="list">${rows}</ul>` : ''}${owns ? '' : install}`,
+    footer: owns ? '' : `<a class="button primary" href="${RELEASES}/saymore-hub-x86_64-linux.tar.gz" download>Download for x86-64</a><a class="button" href="${RELEASES}/saymore-hub-aarch64-linux.tar.gz" download>Download for ARM64</a>`,
   });
 }
 
@@ -197,6 +203,12 @@ export const settingsActions: Record<string, Action> = {
   'hub-remove': ({ d }) => {
     if (!confirm('Remove this hub from your identity? Conversations it carried continue only through other hubs.')) return;
     return guarded(() => A.removeHub(unhex(d.key!)));
+  },
+  'sign-out': () => {
+    const others = (A.myState()?.keys ?? []).filter((k) => k.role === A.Role.Device && !A.eq(k.key, A.myPub()) && !A.isSuspended(A.myState()!, k.key)).length;
+    const warn = others ? 'This device is removed from your identity and everything on it is erased. Your other devices, contacts and conversations stay. To use saymore here again, link it from another device.' : 'This is your only device: signing out ends your identity. Your contacts and conversations are erased with it and can’t be recovered.';
+    if (!confirm(`Sign out? ${warn}`)) return;
+    return guarded(() => A.signOut());
   },
   'use-hub': ({ el, d }) => guarded(() => A.setHubUse(d.key!, (el as HTMLInputElement).checked)),
 };

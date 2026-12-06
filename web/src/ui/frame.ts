@@ -28,6 +28,7 @@ export const ICONS = {
   video: svg('<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>'),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   attach: svg('<path d="M12 5v14M5 12h14"/>'),
+  back: svg('<path d="M15 5l-7 7 7 7"/>'),
 };
 
 /// The paragraph shown wherever a hub is missing (UX HB1, P5), verbatim.
@@ -50,7 +51,7 @@ export interface Parts {
 export function frame(p: Parts): string {
   const back = p.back === undefined ? (stack.length > 1 ? 'data-action="back"' : '') : p.back || '';
   return `<div class="screen">
-    <header class="bar">${back ? `<button type="button" class="icon back" ${back} aria-label="Back">‹</button>` : ''}<div class="bar-title">${p.head ?? `<h1>${esc(p.title)}</h1>`}</div>${p.tools ?? ''}</header>
+    <header class="bar">${back ? `<button type="button" class="icon back" ${back} aria-label="Back">${ICONS.back}</button>` : ''}<div class="bar-title">${p.head ?? `<h1>${esc(p.title)}</h1>`}</div>${p.tools ?? ''}</header>
     ${banners()}
     <main class="body ${p.bottom ? 'to-end' : ''}" id="body">${p.body}</main>
     ${p.footer ? `<footer class="actions">${p.footer}</footer>` : ''}

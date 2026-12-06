@@ -27,9 +27,9 @@ import { connectHubs, oneShot, ownHubs, waitFor } from '../net/hubs.ts';
 import { handle } from '../net/router.ts';
 import * as F from '../proto/frames.ts';
 import { type Invite, InviteKind, type Reply, TAG_INVITE, TAG_REPLY, type Ticket, decodeInvite, decodeReply, encodeInvite, encodeReply, inviteBody, replyBody, replyMacInput } from '../proto/link.ts';
-import { Role, encodeOp } from '../proto/pool.ts';
+import { Role, encodeOp, isActive } from '../proto/pool.ts';
 import * as db from '../store/db.ts';
-import { registerDms, saveContact } from './convs.ts';
+import { registerDms, saveContact, unforget } from './convs.ts';
 import { me, myPool, myPub, myState, sign } from './identity.ts';
 import { newOp, ownTickets, setPoolLog } from './pool.ts';
 import { markOwnHub } from './sharing.ts';
@@ -72,6 +72,14 @@ export const linkBase = (): string => `${location.origin}${location.pathname}`;
 
 /// Makes a contact invite (§9.2). Without a hub, the invite asks for a reply instead.
 export async function createContactInvite(note: string): Promise<string> {
+  // A pairing still under way (its screen left early) finishes first.
+  await pairing?.catch(() => undefined);
+  // A hub that just joined publishes its address a moment later: wait for it rather than make
+  // an invite that says this identity has no hub.
+  const st = myState();
+  if (!ownTickets().length && st?.keys.some((k) => k.role === Role.Hub && isActive(st, k.key, Role.Hub))) {
+    for (let i = 0; i < 50 && !ownTickets().length; i++) await new Promise((r) => setTimeout(r, 100));
+  }
   const secret = random(16);
   const expiry = Date.now() + INVITE_TTL_MS;
   const needsReply = ownTickets().length === 0;
@@ -100,6 +108,7 @@ export async function acceptContactInvite(inv: Invite, name: string): Promise<st
     // The inviter has no hub: register the same secret at this pool's hubs and reply (§9.2).
     if (!ownTickets().length) throw new Error('needs-hub');
     await issueAtHubs(redeemToken(inv.secret), InviteKind.Contact, inv.expiry, inv.pool);
+    await unforget(pool);
     await saveContact({ pool, name: name.trim() || 'New contact', added: Date.now() });
     const st = myState()!;
     const tickets = ownTickets();
@@ -121,6 +130,7 @@ async function redeemAt(tickets: Ticket[], token: Bytes, pool: string, name: str
       const f = await p;
       const log = f.vals[0] as Bytes;
       await setPoolLog(pool, log);
+      await unforget(pool);
       await saveContact({ pool, name: name.trim() || 'New contact', added: Date.now() });
       c.member = true;
       for (const h of ownHubs()) registerDms(h);
@@ -146,7 +156,14 @@ export async function acceptReply(data: Bytes): Promise<void> {
 
 /// Pairs a hub with this pool (§9.4): the hub signs its own addition; this device supplies
 /// the quorum, collecting other devices' signatures through existing hubs when needed.
-export async function pairHub(inv: Invite): Promise<void> {
+let pairing: Promise<void> | null = null;
+
+export function pairHub(inv: Invite): Promise<void> {
+  pairing = pairNow(inv);
+  return pairing;
+}
+
+async function pairNow(inv: Invite): Promise<void> {
   if (inv.kind !== InviteKind.HubPairing) throw new Error('This isn’t a hub pairing link.');
   const t = inv.tickets[0];
   const c = await oneShot(t);
@@ -182,6 +199,7 @@ handle(F.REDEEMED, async (_c, f, consumed) => {
     if (!iss) return;
     iss.used = true;
     await saveIssued();
+    await unforget(pool);
     const ct = app.contacts.get(pool);
     if (iss.note && (!ct || ct.name === 'New contact')) await saveContact({ pool, name: iss.note, added: ct?.added ?? Date.now() });
     notify(`${iss.note || 'Someone'} accepted your invite.`);

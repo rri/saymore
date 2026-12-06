@@ -26,7 +26,11 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
 - **P9 Every state readable in light and dark.** Text contrast ≥ 4.5:1 for body text and ≥ 3:1
   for large text and controls, in both schemes, in every state (hover, focus, disabled).
 - **P10 Calm feedback.** Results appear as a toast (6 s, `role=status`); errors as a red toast
-  with the message from the failing step. Busy actions disable the footer's buttons until done.
+  with the message from the failing step. An action that takes time disables only its own
+  button; everything else stays usable. Anything on its way out says so ("Sending…").
+- **P11 Spacing has rules.** Space separates groups, never items of one group: icon buttons are
+  one size (44 px, a 24 px glyph), sit 4 px apart and show their extent on hover and press; text
+  starts 8 px after an icon; Back is an icon like the others, its title right after it.
 
 ## 2. The frame
 
@@ -48,8 +52,8 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.1 Before an identity
 
 - **W1 Welcome.** S: icon, wordmark, tagline; "You were invited. First, set up saymore on this
-  device." when opened from an invite. A: "I'm new — set me up" (primary) → W2; "I already use
-  saymore on another device" → J1.
+  device." when opened from an invite. A: "Set up a new identity on this device" (primary) → W2;
+  "Link to my existing identity on another device" → J1.
 - **W2 Set up this device.** S: Display name. A: Continue → the identity is created (genesis,
   device and pool box keys) → H1, then a pending link is processed (§4.2). Back → W1.
 - **W3 iOS gate.** On iPhone/iPad outside the Home Screen app, only: how to add saymore to the Home
@@ -66,29 +70,37 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.2 Conversations
 
 - **H1 Conversation list.** Bar: brand; Camera and Settings (own sigil) icons. S: one row per
-  conversation, most recent first: sigil or `#`, title, "Online" / "Offline: no hub online" /
-  "You left", unread badge, status dot. Empty: "Start by inviting someone". A: a row → C1;
-  "Invite someone" (primary) → I1; "New channel" (full width; disabled with fewer than two
-  contacts, with the reason as its title) → N1.
-- **C1 Conversation.** Bar: sigil, title (ellipsis only when it doesn't fit), "Online via your
-  hub / their hub" or "Offline: no hub online"; Voice call, Video call, Details icons (calls
-  disabled when offline or left). S: messages grouped by day; mine on the right with status ○
-  waiting for a hub, ✓ on a hub, ✓✓ delivered, ✓✓ (accent) read; others on the left (with the
-  author's name in channels); attachments; "X left the channel."; private-chat offers. Empty: "No
-  messages yet." A: compose (Enter sends, Shift+Enter is a new line), attach (+), Send.
+  conversation, most recent first: sigil or `#`, title, presence ("Online" / "Offline" for a
+  contact, "N online" / "Nobody else online" for a channel, "No hub online" when no hub carries
+  it), unread badge, a dot lit when someone is online. Presence: a contact is online when one of
+  their devices was heard from in the last 2.5 minutes (sealed signals about every minute).
+  Empty: "Start by inviting someone". A: a row → C1; "Invite someone" (primary) → I1; "New
+  channel" (full width; disabled without a contact, with the reason as its title) → N1.
+- **C1 Conversation.** Bar: sigil, title (ellipsis only when it doesn't fit), presence and "via
+  your hub / their hub", or "No hub online"; Voice call, Video call, Details icons (calls
+  disabled when no hub is online). S: messages grouped by day; mine on the right with "Sending…",
+  "✓ Sent", "✓✓ Delivered", "✓✓ Read"; others on the left (with the author's name in channels);
+  attachments; files on their way out with a progress bar; "X left the channel."; "X named the
+  channel “…”."; private-chat offers. Empty: "No messages yet." A: compose (Enter sends,
+  Shift+Enter is a new line), attach (+), Send.
   R: sending when no participant has a hub → HB1 (P5). Opening marks messages read (read receipts
   go out only where enabled).
-- **C2 Attachment.** A file shows its name and size in B, KB or MB (one decimal); tapping
+- **C2 Attachment.** Sending: it shows at once as "Sending…" with progress; photos over 1.5 MB
+  are scaled to at most 2560 px; it uploads to every hub of the conversation in parallel and is
+  announced as soon as one hub has all of it. Received: name and size in B, KB or MB; tapping
   downloads, decrypts and verifies it, then shows images, video and audio inline, other files as
   a download link.
 - **C3 Contact details.** S: sigil and the identity hash in rows (first and last four characters
-  highlighted); Name (only you see it); "Send read receipts here"; with an own hub, "Let <name>
-  use my hub" and its one-line note (D42). A: Save name (primary).
-- **C4 Channel details.** S: Name; Members (you first, then by name; "left" under those who
-  left; "Private chat" beside members who aren't contacts); "Send read receipts here". A: Save
-  name (primary); Leave channel (danger, until left).
+  highlighted); Name (only you see it); "Send read receipts"; with an own hub, "Let <name> use my
+  hub" and its one-line note (D42). Every change saves as it's made. A: Delete contact (danger)
+  → confirmation → the contact, the 1:1 and its attachments are erased on all own devices (shared
+  channels stay; sharing a hub with them stops); a new invite either way makes them a contact again.
+- **C4 Channel details.** S: Name (the channel's, seen by every member; any member changes it,
+  saved as typed); Members (you first, then by name; "left" under those who left; "Private chat"
+  beside members who aren't contacts); "Send read receipts". A: Leave channel (danger) →
+  confirmation → the channel is gone from the list on all own devices.
 - **N1 New channel.** S: the rule ("Members are fixed when you create it…"), contacts to tick,
-  Name. A: Create channel (primary): needs two contacts; with no hub among the members → HB1.
+  Name. A: Create channel (primary): needs one contact; with no hub among the members → HB1.
 
 ### 3.3 Invites and links
 
@@ -115,8 +127,11 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.4 Settings
 
-- **ST1 Settings.** Rows with current values: Profile (display name), Security (device lock,
-  recovery code), Devices (count), Sync preferences (recent range), Hubs (count or "None").
+- **ST1 Options** (the screen behind the own sigil). Rows with current values: Profile (display
+  name), Security (device lock, recovery code), Devices (count), Sync preferences (recent range),
+  Hubs (count or "None"), and last, Sign out → confirmation → this device removes itself from
+  the identity (a device may, alone) and is erased → W1. On the only device, the confirmation
+  says the identity ends.
 - **ST2 Profile.** S: sigil and hash rows; Display name. A: Save.
 - **ST3 Security.** S: "Lock with this device's unlock" (only where the device's unlock can
   protect the key, D37); "Recovery code: set/not set". A: Generate / Regenerate recovery code → RC1.
@@ -124,18 +139,19 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   again to confirm"; when replacing, that the old one stops working. A: I've saved it: must match
   (ignoring case, spaces and dashes), else "That doesn't match…"; then the code is set (and, if
   reached from linking, the link screen follows).
-- **ST4 Devices.** S: one row per device: date added (monospace), friendly name, and on the
-  right "(this device)", "suspended" or Suspend; the suspension note when others exist. A: Link
+- **ST4 Devices.** S: one row per device: when it was added (date, time, UTC, monospace), then
+  its friendly name, and on the right "(this device)", "suspended" or Suspend; the suspension note when others exist. A: Link
   a new device (primary) → recovery code first if none (RC1) → SY1 (link); Sync with another
   device (with two or more devices) → SY1 (sync); Suspend → confirmation with the exact
   consequences → suspended at once; the identity's box key changes (D41).
 - **ST5 Sync preferences.** "Sync recent conversations up to:" 1, 2 (default), 4 weeks or
   Everything; "Limit data transferred on low-bandwidth connections" (default on).
-- **HB1 Hubs.** S: without any hub, the HUB_NEEDED paragraph; otherwise every hub in the order
-  added: "Your hub" or "Shared by <name>", status "in use" / "connecting" / "standby" / "not
-  used", address and port; own hubs: Details (version, reachability, storage, call cap, history
-  days) and Remove; shared hubs: "Use this hub" switch with its note. Then "Install a hub" with
-  the two commands. A: Download for x86-64 (primary) / ARM64.
+- **HB1 Hubs.** S: every hub in the order added: "Your hub" or "Shared by <name>", status "in
+  use" / "connecting" / "standby" / "not used", address and port; own hubs: Details (version,
+  reachability, storage, call cap, history days) and Remove; shared hubs: "Use this hub" switch
+  with its note (switching it on again works). Without a hub of one's own (shared ones or none):
+  the HUB_NEEDED paragraph, "Install a hub" with the two commands, and Download for x86-64
+  (primary) / ARM64; with one, none of that.
 - **RS1 Settle with your recovery code.** S: the disputed devices to remove, the recovery code
   field. A: Remove (danger).
 
@@ -153,10 +169,10 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.6 Sync between own devices (D32, D33)
 
 - **SY1** A guided three-step screen around a card: front, this device's animated code; back,
-  this device's camera. Steps: 1 "Scan one device's code with saymore's camera on the other", 2
-  "Flip both cards and scan the other way", 3 "Done". The current step is bold, past steps dimmed.
+  this device's camera. Steps: 1 "Scan this code using the app", 2 "Flip the card and scan the
+  other way", 3 "Done". The current step is bold, past steps dimmed.
   Instructions under the card name the other side's action (link mode: open saymore.fyi on the new
-  device, choose "I already use saymore on another device"). After both fetches, results list
+  device, choose "Link to my existing identity on another device"). After both fetches, results list
   Identity, Contacts, Recent conversations, Older conversations, Attachments with ✓ fetched, ✗
   failed, – skipped, and a note on skipped items. A direct connection, when it comes up, carries
   the rest with a progress bar. A: Flip; Done. Needs a recovery code before linking (RC1).

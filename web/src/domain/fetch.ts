@@ -70,6 +70,8 @@ interface Meta {
   keys?: ReturnType<typeof exportKeys>;
   /// Shared hubs switched off (D42).
   disabledHubs?: string[];
+  /// Channels left and contacts deleted: never brought back.
+  gone?: { convs: string[]; pools: string[] };
 }
 
 export interface Payload {
@@ -207,6 +209,7 @@ export async function build(opts: { full: boolean; seed?: Bytes; offer?: string;
     results: opts.results,
     keys: exportKeys(),
     disabledHubs: app.disabledHubs,
+    gone: app.gone,
   };
   return {
     meta,
@@ -244,9 +247,11 @@ export async function apply(p: Payload): Promise<Results> {
       /* an invalid log is skipped */
     }
   }
-  // Keys first, so the messages below open.
+  // Keys first, so the messages below open; what was left or deleted stays gone.
   await importKeys(m.keys);
+  await A.takeGone(m.gone);
   for (const c of m.contacts) {
+    if (app.gone.pools.includes(c?.pool)) continue;
     if (typeof c?.pool !== 'string' || !/^[0-9a-f]{64}$/.test(c.pool) || typeof c.name !== 'string') continue;
     const cur = app.contacts.get(c.pool);
     const share = { shareHub: c.shareHub === true ? true : c.shareHub === false ? false : cur?.shareHub, theyShare: c.theyShare === true || (c.theyShare === undefined && cur?.theyShare) };
@@ -254,7 +259,7 @@ export async function apply(p: Payload): Promise<Results> {
       await A.saveContact({ pool: c.pool, name: c.name.slice(0, 100), added: cur?.added ?? c.added, ...share }, false);
   }
   for (const c of m.convs) {
-    if (typeof c?.id !== 'string' || !/^[0-9a-f]{64}$/.test(c.id)) continue;
+    if (typeof c?.id !== 'string' || !/^[0-9a-f]{64}$/.test(c.id) || app.gone.convs.includes(c.id) || (c.peer && app.gone.pools.includes(c.peer))) continue;
     const cur = app.convs.get(c.id);
     if (cur) {
       const left = [...new Set([...cur.left, ...(c.left ?? [])])];

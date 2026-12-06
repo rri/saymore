@@ -13,7 +13,9 @@
 //! - A recovery key must exist before a second voting device is added (D14).
 //! - Keys added must sign the operation that adds them (proof of possession).
 //! - Any one voting device may, on its own, `Admit` a one-time key, add a hub key, or remove a
-//!   hub key (round 4); other key changes need quorum.
+//!   hub key (round 4); other key changes need quorum. A removed hub key may be added again (a
+//!   shared hub switched back on); no other key is ever reused. A device may remove itself on
+//!   its own signature (signing out).
 //! - Linking by a single pull (D33): a device can `Admit` a one-time key with an expiry. A new
 //!   device then `Join`s with that key: the join carries two head-independent statements (the
 //!   admit key and the new key each sign pool, admit key, new key and time), so any holder of a
