@@ -37,6 +37,7 @@ else copyFileSync(join(ROOT, 'target/wasm32-unknown-unknown/release/saymore_wasm
 const common = { bundle: true, minify: true, target: 'es2022', legalComments: 'none', charset: 'utf8', logLevel: 'warning' };
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/main.ts')], outfile: join(DIST, 'app.js'), format: 'esm', define: { 'globalThis.SAYMORE_VERSION': JSON.stringify(version) } });
 await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/styles.css')], outfile: join(DIST, 'app.css') });
+await esbuild.build({ ...common, entryPoints: [join(ROOT, 'web/src/callworker.ts')], outfile: join(DIST, 'callworker.js'), format: 'iife' });
 for (const f of readdirSync(join(ROOT, 'web/public'))) copyFileSync(join(ROOT, 'web/public', f), join(DIST, f));
 // The service worker carries a digest of every other file, so it changes whenever the app does:
 // browsers notice an update only when sw.js itself changes. (Deterministic: no timestamps.)

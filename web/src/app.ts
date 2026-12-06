@@ -11,7 +11,8 @@ import * as db from './db.ts';
 import * as F from './frames.ts';
 import { type ConnState, HubConn, type Me } from './hubconn.ts';
 import { openFile, seal, sealFile } from './e2e.ts';
-import { ensureKeys, loadKeyring, onRetry, openContent, rotatePoolBox, sealContent } from './keyring.ts';
+import { type FrameKeys, type Stats, frameTransform } from './callcrypt.ts';
+import { callKeys, ensureKeys, loadKeyring, onRetry, openBytes, openContent, rotatePoolBox, sealBytes, sealContent } from './keyring.ts';
 import { type StoredKey, createKey, importSeed, random, recoveryKey, relock, signWith, unlock } from './keys.ts';
 import {
   type Bytes,
@@ -810,7 +811,7 @@ async function handleFrame(c: HubConn, f: Frame, consumed = false): Promise<void
       break;
     }
     case F.SIGNAL_FROM: {
-      onSignal(c, f.vals[0] as Bytes, hex(f.vals[1] as Bytes), f.vals[2] as Bytes);
+      void onSignal(c, f.vals[0] as Bytes, hex(f.vals[1] as Bytes), f.vals[2] as Bytes);
       break;
     }
     case F.BLOB_DATA:
@@ -1584,8 +1585,18 @@ export function reconcileShared(): void {
 
 // ---- calls ----------------------------------------------------------------------------------
 
+/// How this browser encrypts call frames (D46), or null if it can't: then there is no call.
+type CallMode = 'script' | 'streams';
+function callMode(): CallMode | null {
+  if (typeof (globalThis as { RTCRtpScriptTransform?: unknown }).RTCRtpScriptTransform === 'function') return 'script';
+  if (typeof RTCRtpSender !== 'undefined' && 'createEncodedStreams' in RTCRtpSender.prototype) return 'streams';
+  return null;
+}
+export const callsSupported = (): boolean => callMode() !== null;
+
 export async function startCall(convId: string, video: boolean): Promise<void> {
   const conv = app.convs.get(convId)!;
+  if (!callMode()) throw new Error('This browser can’t encrypt calls, so saymore doesn’t make calls in it. Use a current version of Chrome, Firefox or Safari.');
   const hub = callHub(conv);
   if (!hub) throw new Error('No hub for this conversation is online.');
   const incoming = app.incomingCalls.get(convId);
@@ -1602,13 +1613,62 @@ function callHub(conv: Conv): HubConn | undefined {
   return convHubs(conv).sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)))[0];
 }
 
+/// Every member device of a conversation, this one included: the possible senders of a call.
+const memberDevices = (conv: Conv): Bytes[] =>
+  conv.members.flatMap((p) => {
+    const st = app.pools.get(p)?.st;
+    return (st?.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(st!, k.key)).map((k) => k.key);
+  });
+
+// The frame transform (D46): in a worker with RTCRtpScriptTransform, else on this thread.
+let callWorker: Worker | null = null;
+let frameKeys: FrameKeys = { send: null, recv: new Map() };
+const mainStats: Stats = { sealed: 0, opened: 0, dropped: 0 };
+
+async function refreshCallKeys(conv: Conv): Promise<void> {
+  frameKeys = await callKeys(conv, memberDevices(conv));
+  callWorker?.postMessage({ t: 'keys', keys: frameKeys });
+}
+
+function encryptMedia(pc: RTCPeerConnection, part: RTCRtpSender | RTCRtpReceiver, dir: 'send' | 'recv', kind: 'audio' | 'video'): void {
+  const mode = callMode();
+  if (mode === 'script') {
+    const T = (globalThis as unknown as { RTCRtpScriptTransform: new (w: Worker, o: unknown) => unknown }).RTCRtpScriptTransform;
+    (part as unknown as { transform: unknown }).transform = new T(callWorker!, { dir, kind });
+  } else {
+    const s = (part as unknown as { createEncodedStreams(): { readable: ReadableStream; writable: WritableStream } }).createEncodedStreams();
+    void s.readable.pipeThrough(frameTransform(dir, kind, () => frameKeys, mainStats)).pipeTo(s.writable);
+  }
+  void pc;
+}
+
+/// What the call's frame transform did (for tests and diagnostics).
+(globalThis as { saymoreCallStats?: () => Promise<Stats> }).saymoreCallStats = () => callStats();
+export function callStats(): Promise<Stats> {
+  if (!callWorker) return Promise.resolve({ ...mainStats });
+  return new Promise((ok) => {
+    const w = callWorker!;
+    const on = (e: MessageEvent): void => {
+      if (e.data?.t !== 'stats') return;
+      w.removeEventListener('message', on);
+      ok(e.data.stats as Stats);
+    };
+    w.addEventListener('message', on);
+    w.postMessage({ t: 'stats' });
+  });
+}
+
 /// Calls use no ICE servers: hubs and devices have public IPv6 addresses, so host candidates are
-/// enough (D3, D4).
-function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): RTCPeerConnection {
-  const pc = new RTCPeerConnection({ iceServers: [] });
-  for (const tr of local.getTracks()) pc.addTrack(tr, local);
+/// enough (D3, D4). Every frame is sealed before it leaves (D46).
+async function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<RTCPeerConnection> {
+  const mode = callMode();
+  if (mode === 'script' && !callWorker) callWorker = new Worker('callworker.js');
+  await refreshCallKeys(conv);
+  const pc = new RTCPeerConnection({ iceServers: [], ...(mode === 'streams' ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
+  for (const tr of local.getTracks()) encryptMedia(pc, pc.addTrack(tr, local), 'send', tr.kind as 'audio' | 'video');
   app.call = { conv: conv.id, hub: hub.key, pc, local, remote: new Map(), participants: [], video };
   pc.ontrack = (e) => {
+    encryptMedia(pc, e.receiver, 'recv', e.track.kind as 'audio' | 'video');
     const s = e.streams[0] ?? new MediaStream([e.track]);
     app.call?.remote.set(s.id, s);
     e.track.onended = () => {
@@ -1624,12 +1684,21 @@ function newCallPc(conv: Conv, hub: HubConn, local: MediaStream, video: boolean)
 const peerDeviceKeys = (conv: Conv): Bytes[] =>
   conv.members.filter((m) => m !== myPool()).flatMap((p) => (app.pools.get(p)?.st.keys ?? []).filter((k) => k.role === Role.Device && !isSuspended(app.pools.get(p)!.st, k.key)).map((k) => k.key));
 
-function signal(hub: HubConn, to: Bytes, kind: string, body: unknown): void {
-  hub.send({ t: F.SIGNAL, vals: [to, new TextEncoder().encode(`${kind}:${JSON.stringify(body)}`)] });
+/// A call signal to one device, through a hub: sealed under the conversation key (D46), so the
+/// hub can neither read nor change it (a changed SDP fingerprint would let it intercept a
+/// direct call). Format: conv[32] ‖ key id[16] ‖ nonce[12] ‖ ciphertext; the associated data is
+/// the conversation, sender device and recipient device.
+function signal(hub: HubConn, to: Bytes, kind: string, body: { conv: string; sdp?: string; video?: boolean }): void {
+  const conv = app.convs.get(body.conv);
+  if (!conv) return;
+  const cid = unhex(conv.id);
+  void sealBytes(conv, new TextEncoder().encode(`${kind}:${JSON.stringify(body)}`), concat(cid, myPub(), to))
+    .then(({ kid, nonce, ct }) => hub.send({ t: F.SIGNAL, vals: [to, concat(cid, kid, nonce, ct)] }))
+    .catch((e) => console.warn('signal:', e));
 }
 
 async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
-  const pc = newCallPc(conv, hub, local, video);
+  const pc = await newCallPc(conv, hub, local, video);
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
   for (const k of peerDeviceKeys(conv)) signal(hub, k, 'dcall', { conv: conv.id, sdp: pc.localDescription!.sdp, video });
@@ -1647,7 +1716,7 @@ async function offerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: 
 }
 
 async function answerDirect(conv: Conv, hub: HubConn, local: MediaStream, video: boolean, from: Bytes, offer: string): Promise<void> {
-  const pc = newCallPc(conv, hub, local, video);
+  const pc = await newCallPc(conv, hub, local, video);
   app.call!.direct = { peer: from };
   await pc.setRemoteDescription({ type: 'offer', sdp: offer });
   await pc.setLocalDescription(await pc.createAnswer());
@@ -1658,7 +1727,7 @@ async function answerDirect(conv: Conv, hub: HubConn, local: MediaStream, video:
 }
 
 async function joinSfu(conv: Conv, hub: HubConn, local: MediaStream, video: boolean): Promise<void> {
-  const pc = newCallPc(conv, hub, local, video);
+  const pc = await newCallPc(conv, hub, local, video);
   await pc.setLocalDescription(await pc.createOffer());
   await waitIce(pc);
   hub.send({ t: F.CALL_JOIN, vals: [unhex(conv.id), new TextEncoder().encode(pc.localDescription!.sdp)] });
@@ -1695,10 +1764,18 @@ async function onCallSdp(c: HubConn, f: Frame): Promise<void> {
 function onCallState(f: Frame): void {
   if (!app.call || app.call.direct || hex(f.vals[0] as Bytes) !== app.call.conv) return;
   app.call.participants = f.vals.slice(1).map((v) => hex(v as Bytes));
+  // Someone joined: their devices' keys may be new (a device linked since the call began).
+  const conv = app.convs.get(app.call.conv);
+  if (conv) void refreshCallKeys(conv);
   changed();
 }
 
-function onSignal(c: HubConn, from: Bytes, fromPool: string, data: Bytes): void {
+async function onSignal(c: HubConn, from: Bytes, fromPool: string, sealed: Bytes): Promise<void> {
+  if (sealed.length < 32 + 16 + 12 + 16) return;
+  const sconv = app.convs.get(hex(sealed.subarray(0, 32)));
+  if (!sconv || !sconv.members.includes(fromPool)) return;
+  const data = await openBytes(sconv, sealed.subarray(32, 48), sealed.subarray(48, 60), sealed.subarray(60), concat(sealed.subarray(0, 32), from, myPub()));
+  if (!data) return;
   const text = new TextDecoder().decode(data);
   const i = text.indexOf(':');
   const kind = text.slice(0, i);
@@ -1709,7 +1786,7 @@ function onSignal(c: HubConn, from: Bytes, fromPool: string, data: Bytes): void 
     return;
   }
   const conv = app.convs.get(body.conv);
-  if (!conv || !conv.members.includes(fromPool)) return;
+  if (!conv || conv !== sconv) return;
   if (kind === 'call' || kind === 'dcall') {
     if (app.call?.conv === conv.id) return;
     app.incomingCalls.set(conv.id, { from: fromPool, ts: Date.now(), fromKey: from, offer: kind === 'dcall' ? body.sdp : undefined, video: body.video });

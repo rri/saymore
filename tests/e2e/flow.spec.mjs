@@ -95,8 +95,11 @@ test('the whole flow', async () => {
   await expect(carol.locator('.msg', { hasText: 'bob here' })).toBeVisible();
 
   // A 1:1 call goes device to device (D2); the hub only helps them find each other.
-  const remoteVideo = (page) =>
-    expect.poll(async () => page.evaluate(() => [...document.querySelectorAll('.videos video:not(.self)')].some((v) => v.srcObject && v.srcObject.getVideoTracks().length > 0)), { timeout: 30_000 }).toBe(true);
+  // Remote video actually decodes: every frame was sealed by the sender and opened here (D46).
+  const remoteVideo = async (page) => {
+    await expect.poll(async () => page.evaluate(() => [...document.querySelectorAll('.videos video:not(.self)')].some((v) => v.videoWidth > 0 && v.currentTime > 0)), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => page.evaluate(async () => { const s = await globalThis.saymoreCallStats(); return s.sealed > 0 && s.opened > 0; }), { timeout: 30_000 }).toBe(true);
+  };
   await openConv(carol, 'Alice');
   await openConv(alice, 'Carol');
   await alice.click('[data-action=call][data-video="1"]');

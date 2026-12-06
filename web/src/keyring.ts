@@ -7,6 +7,7 @@
 // current one to devices that joined later, and replaces it after a suspension.
 
 import { type Conv, type Msg, app, myPool, myPub, myState, newOp, send, submitOp } from './app.ts';
+import { type FrameKeys, frameKey, keyIndex } from './callcrypt.ts';
 import * as db from './db.ts';
 import { type BoxPair, keyId, newBox, open, pairKey, seal, unwrap, wrap } from './e2e.ts';
 import { type Bytes, type Content, type Message, type OpKind, Role, decodeContent, decodeLog, decodeOp, encodeContent, envelope, eq, hex, isActive, unhex } from './wire.ts';
@@ -313,6 +314,36 @@ let retry: ((m: Msg) => Promise<void>) | null = null;
 export const onRetry = (f: (m: Msg) => Promise<void>): void => void (retry = f);
 function retryLocked(): void {
   for (const list of app.msgs.values()) for (const m of list) if (m.locked && retry) void retry(m);
+}
+
+// ---- other sealed data: call signals and call media (D46) ------------------------------------
+
+/// Seals bytes under the conversation's current key (call signals).
+export async function sealBytes(c: Conv, plain: Bytes, ad: Bytes): Promise<{ kid: Bytes; nonce: Bytes; ct: Bytes }> {
+  const { kid, key } = await sendKey(c);
+  return { kid, ...(await seal(key, plain, ad)) };
+}
+
+/// Opens bytes sealed under any key of the conversation this device holds; null otherwise.
+export async function openBytes(c: Conv, kid: Bytes, nonce: Bytes, ct: Bytes, ad: Bytes): Promise<Bytes | null> {
+  const key = await openKey(c, kid);
+  if (!key) return null;
+  try {
+    return await open(key, nonce, ct, ad);
+  } catch {
+    return null;
+  }
+}
+
+/// Frame keys for a call in a conversation: this device's for sending, and one per member
+/// device for each conversation key this device holds.
+export async function callKeys(c: Conv, devices: Bytes[]): Promise<FrameKeys> {
+  const { kid, key } = await sendKey(c);
+  const conv = unhex(c.id);
+  const recv = new Map<string, CryptoKey>();
+  const held = Object.entries(ring.conv).filter(([, v]) => v.conv === c.id);
+  for (const [k, v] of held) for (const d of devices) recv.set(keyIndex(unhex(k), d), await frameKey(unhex(v.key), conv, d));
+  return { send: { kid: kid.slice(0, 8), tag: myPub().slice(0, 4), key: await frameKey(key, conv, myPub()) }, recv };
 }
 
 // ---- carried by a fetch between this pool's devices -------------------------------------------
