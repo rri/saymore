@@ -94,6 +94,7 @@ cycles at load time.
 |---|---|---|---|
 | `ui/dom` | Rendering without losing input, focus, scroll or the pressed element; kept elements | e2e `spec` (P8), visual | P8 |
 | `ui/nav` | The screen stack | `domain.test.mjs` | P4 |
+| `ui/history` | The system Back (browser, Android, iOS swipe) presses the screen's Back | e2e `back` | P4 |
 | `ui/frame` | Bar, banners, notices, icons, brand | e2e `spec`, visual | F1–F5, CA2 |
 | `ui/parts` | Hash rows, QR, share, guarded actions | visual | C3, P10 |
 | `ui/screens/start` | Opening, storage, reset, iOS gate, welcome, setup, join, lock | e2e, visual | W1–W5, J1, L1 |

@@ -18,6 +18,8 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
 - **P4 Navigation never surprises.** Screens form a stack. Back returns to the screen beneath,
   never further. An action changes its own screen (or replaces it with its next step); it never
   closes a screen the user has since opened. The conversation list is the bottom of the stack.
+  The system Back (the browser's, Android's back button or gesture, iOS's edge swipe) does what
+  the screen's Back does; where a screen has no Back, it does what it does outside the app.
 - **P5 Show, don't tell.** Limits and requirements are explained only where they block what the
   user is doing (a hub, a recovery code, a camera permission), in one sentence with the way out.
 - **P6 ISO dates, local time.** Dates as `YYYY-MM-DD`, times as the locale's hours and minutes.

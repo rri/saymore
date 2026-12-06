@@ -16,6 +16,7 @@ import { app, subscribe } from '../domain/state.ts';
 import { cameraAttached } from '../media/camera.ts';
 import { actionStarting, mount, rerender, slot } from './dom.ts';
 import { frame, toasts, ui } from './frame.ts';
+import { syncBack, watchBack } from './history.ts';
 import { type Screen, onChange, onEnter, onLeave, pop, push, stack, top } from './nav.ts';
 import { type Action, type Ctx, guarded } from './parts.ts';
 import { attachMedia, callView, conversation, convActions, home, info, newChannel } from './screens/convs.ts';
@@ -81,6 +82,7 @@ function view(): { html: string; key: string } {
 }
 
 function after(): void {
+  syncBack();
   attachMedia();
   syncAttached();
   cameraAttached();
@@ -144,6 +146,7 @@ onLeave((s) => {
 onChange(() => rerender());
 
 export function start(root: HTMLElement): void {
+  watchBack();
   mount(root, view, after);
   subscribe(rerender);
   document.addEventListener('saymore-recovery', () => {
