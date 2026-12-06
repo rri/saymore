@@ -1,95 +1,112 @@
 # saymore threat model
 
-What saymore protects, from whom, and where its limits are. Decisions referenced as Dn are in
-[PLAN.md](PLAN.md) §15.
+What saymore protects, from whom, how, and where its limits are. Decisions (Dn) are in
+[PLAN.md](PLAN.md) §15, behaviour in [UX_SPEC.md](UX_SPEC.md), wire formats in
+[SPECIFICATION.md](SPECIFICATION.md). Every threat has an ID, a status and, where it is
+mitigated in code, the test that checks it.
 
-## Assets
+Status: **M** mitigated (test cited), **A** accepted (by design, documented to users where it
+matters), **O** open (tracked in PLAN §16).
 
-1. Message, attachment and call content.
-2. Who talks to whom, and when (metadata).
-3. Identity: a pool's keys, and who may change them.
-4. The code people run.
+## 1. Assets
 
-## Parties and what each learns
-
-| Party | Learns | Can't |
+| ID | Asset | Where it lives |
 |---|---|---|
-| saymore.fyi (or a mirror) | IPs that load the app or download a hub | See links (fragments aren't sent), conversations, or who talks to whom |
-| A participant's hub (its owner) | Who shares conversations with whom (as identity IDs), message timing and sizes, participants' device IPs, call media through its SFU | Read message content or attachments (D41), forge messages (authors sign), add keys to another pool, serve conversations its pools aren't in |
-| Another participant | Your device's IP (direct calls, and their hub sees your devices) | Read conversations they aren't in |
-| Side channel (email, messenger) | That an invite or reply was sent, the hub addresses in it; it can use an invite first | Forge an invite (signed) or a reply (MAC with the invite secret) |
-| Network observer | That a device talks to a hub's IP and port, traffic volume and timing | Read content (DTLS end to end between participants' instances) |
-| A VPS provider hosting a hub | What the hub sees | Read content (D41) |
-| A contact whose hub you use (D42) | Your device keys, which identities you talk with (as IDs), when, message sizes, your devices' IPs | Read your conversations or attachments; act as you |
+| AS1 | Message and attachment content | devices (plaintext, IndexedDB); hubs (ciphertext) |
+| AS2 | Call media | in transit only; sealed frames through hubs |
+| AS3 | Identity: device signing keys, pool log, recovery key | devices (wrapped keys), pool logs on hubs and devices; recovery key offline |
+| AS4 | Encryption keys: device and pool box keys, conversation keys | devices; wrapped in pool logs and `keys` messages; fetch payloads |
+| AS5 | Metadata: who talks to whom, when, how much, from where | hubs, network |
+| AS6 | The code people run | saymore.fyi, the service worker cache, hub binaries |
+| AS7 | Availability of conversations | hubs |
 
-## Protections
+## 2. Actors
 
-- **Transport:** every hop is WebRTC DTLS between two participants' instances. Each side signs both
-  DTLS fingerprints at the start of the session (attestation), so a man in the middle of the
-  connection setup can't substitute a certificate.
-- **End-to-end encryption (D41):** message content and attachments are sealed on the author's
-  device; hubs, their owners and anyone with the hub's disk see only ciphertext. Hubs refuse
-  anything else. 1:1 keys are agreed from the two identities' box keys; channel keys travel
-  wrapped. After a suspension the identity takes a new box key the suspended device never gets.
-- **Integrity:** every message, roster, pool operation, invite and reply is Ed25519-signed and
-  verified with strict verification in the same Rust code on devices (WASM) and hubs.
-- **The hub rule (D1):** devices connect only to hubs of participant pools; hubs serve only their
-  own pool's conversations to their participants. A pool's own devices may also exchange data
-  directly, by camera or a local WebRTC connection, with no third party.
-- **Device keys:** non-extractable WebCrypto keys, stored wrapped. With the device lock on (D37),
-  the wrapping key comes from the device's own unlock through a passkey's PRF extension, and a
-  stolen, locked device can't sign. Without it, the wrapping key is stored beside the key, so
-  anyone who can use the browser profile can use the identity. The lock is offered only where
-  the device's unlock supports PRF.
-- **The setup probe (D39):** saymore.fyi learns, at hub setup, that some IPv6 address asked to be
-  probed on some port, as any web server learns its visitors' addresses. The probe is generic,
-  writes and stores nothing, probes only the requester's own /64, and never sees keys, pools,
-  devices or contacts.
-- **Hub-to-hub delivery (D40):** a hub connects only to the hubs of pools it shares a
-  conversation with (participants), carrying its own pool log, which those hubs already hold.
-- **Fetching by camera (D32, D33):** an animated code is readable by any camera that sees the
-  screen, so whoever films it gets what it carries (identity, contacts, recent conversations).
-  A link code's admit key lets one device join within 15 minutes; someone who captures it first
-  joins instead, and then shows up in Devices, where it can be suspended. Fetched payloads are
-  signed by the sending device and accepted only from the receiver's own pool.
-- **Lost devices (D13):** any one device suspends another at once (hubs stop serving it; it stops
-  voting); after 7 days it's removed and wipes itself if it connects again. A contested suspension
-  is settled only by the offline recovery code (D14).
-- **Hubs never vote (D5):** a compromised hub can't change who belongs to the pool.
-- **Invites** are single-use (D9) and expire; private-chat invites are bound to one pool (D12), so
-  the hub relaying them can't redeem them.
-- **Code:** releases are reproducible from the repository; the service worker installs only files
-  matching a manifest signed by the release key, and asks before activating an update; hubs
-  install only signed binaries.
-- **Hub host:** a hardened systemd sandbox, a single UDP port, no HTTP listener, no shell-outs except
-  `curl` in the updater.
+| ID | Actor | Capabilities assumed |
+|---|---|---|
+| AC1 | Network observer or active attacker on the path | sees, drops, delays, injects packets |
+| AC2 | A hub and its owner (a participant, a shared hub's owner, a VPS provider) | full control of the hub process and its disk |
+| AC3 | Another participant (contact, channel member) | a valid identity in the conversation |
+| AC4 | A stranger holding a ticket or invite | can open hub sessions |
+| AC5 | Someone with a device (lost, stolen, briefly borrowed) | the browser profile, maybe unlocked |
+| AC6 | Whoever films a screen | an animated or static code |
+| AC7 | saymore.fyi (or whoever controls it or the release key) | serves the app, the probe, releases |
+| AC8 | A malicious web page or link | runs in another origin; can make the user open a link |
 
-## Known limits
+## 3. Trust boundaries
 
-- **Service worker trust:** the browser fetches the service worker script itself from the server.
-  A compromised saymore.fyi could eventually replace it and ship code that bypasses the signature
-  check. Mirrors and reproducible builds make this detectable, not impossible.
-- **Release key in CI:** automatic deploys sign the manifest in CI, so the release key is a CI
-  secret, not an offline key (review item).
-- **Self-asserted timestamps:** a suspended device that contests can put any time inside the
-  window on its contest, even after the window passed, if no later operation was signed.
-- **Fork choice** is an interim deterministic rule (longest log, then lowest hash), not an
-  activity-based one; two quorums of a large pool could diverge.
-- **IP exposure:** direct calls show each device's IP to the other; hubs see their participants'
-  IPs. There is no anonymity layer.
-- **Content at rest** on devices is protected only by the device (with the device lock, only the
-  signing key is locked); there is no forward secrecy for stored history: whoever gets a pool box
-  key reads that identity's 1:1 history under it.
-- **Calls through a hub** (channels, and 1:1 calls without a direct path) are decrypted at the
-  hub's SFU: call media isn't end-to-end encrypted yet (open item).
-- **Metadata:** hubs see which identities share conversations (as IDs), when messages and
-  attachments are sent and their sizes, and their participants' device IPs. A shared hub's owner
-  sees this for the people who use it (D42).
-- **A fetch code** carries the identity's encryption keys; whoever films it can read what those
-  keys open (it already carried recent conversations).
-- **Availability:** a conversation is offline when none of its participants' hubs is online;
-  two people without hubs can't talk at all (accepted).
-- **Abuse:** anyone holding a valid ticket can open sessions at a hub until attestation fails; hubs
-  cap sessions (512 by default) but have no rate limiting yet.
-- **iOS:** behaviour of installed web apps in the background, and the camera inside them, still
-  need testing on real devices (spike S5).
+1. Device ↔ hub: WebRTC DTLS; the first frame binds the session to a device key (attestation).
+2. Hub ↔ hub: the same, hub keys attesting (address-update couriers, D40).
+3. Device ↔ device: camera codes (signed payloads) and direct WebRTC (D32); calls (D2).
+4. Browser ↔ saymore.fyi: HTTPS; service worker verifying a signed release manifest (D19).
+5. Hub host ↔ internet: one UDP port, hardened systemd unit; saymore.fyi's probe at setup (D39).
+
+## 4. Threats and mitigations
+
+### 4.1 Content and keys
+
+| ID | Threat | Status | Mitigation | Test |
+|---|---|---|---|---|
+| T1 | A hub or its disk reads messages or attachments (AC2) | M | Content and attachments sealed on devices (AES-256-GCM, D41); hubs refuse plaintext content | core `hubs_accept_only_sealed_content`; e2e flow/share |
+| T2 | A hub reads call media through its SFU (AC2) | M | Every frame sealed per sender (D46); browsers that can't encrypt frames don't call | unit `callcrypt`; e2e flow (frames sealed and opened) |
+| T3 | A hub changes call signalling (swaps the DTLS fingerprint of a "direct" call) to intercept it (AC2) | M | Call signals sealed and authenticated under the conversation key, bound to sender and recipient devices | e2e flow (direct call through sealed signals) |
+| T4 | A hub replays sealed call frames (AC2) | M | Per-sender replay window on frame counters | unit `callcrypt` (replay) |
+| T5 | A suspended or stolen device reads what's sent afterwards (AC5) | M | Hubs stop serving it at once; the identity takes a new pool box key it never gets; channels re-key at the next message | e2e fetch (message after suspension) |
+| T6 | A former channel member reads later messages (AC3) | M | The next sender makes a new channel key without them | unit `keyring` (stale key) |
+| T7 | Whoever films a fetch code reads the identity's conversations (AC6) | A | The code is shown only during a sync the user started; documented | — |
+| T8 | Forward secrecy: a leaked pool box key opens that identity's stored 1:1 history | A | Box key changes on suspension; no ratchet (D41) | — |
+| T9 | Plaintext at rest on devices (AC5) | A | The device's own protection; the device lock protects the signing key only | — |
+
+### 4.2 Identity and authority
+
+| ID | Threat | Status | Mitigation | Test |
+|---|---|---|---|---|
+| T10 | Forged messages, ops, rosters, invites | M | Ed25519 strict verification in the same Rust code on devices (WASM) and hubs | core tests; `wire` vectors |
+| T11 | A hub adds keys or changes membership (AC2) | M | Hubs never vote (D5); a hub can only publish its own record | core `hubs_do_not_vote_and_publish_records` |
+| T12 | One stolen unlocked device links another device or adds a hub (AC5) | A | Allowed by design (D44); visible in Devices and Hubs; suspend at once; recovery code settles disputes | core `one_device_admits_and_changes_hubs_alone` |
+| T13 | A stolen device suspends the owner's devices (AC5) | M | The target contests; the recovery key resolves (D14) | core suspension tests |
+| T14 | A link code is captured and used first (AC6) | A | One use, 15 minutes; the intruder appears in Devices and can be suspended | core admit/join tests |
+| T15 | An invite is used by someone else first (AC4) | A | Single use (D9), 7 days; the inviter sees who accepted | e2e flow (second use refused) |
+| T16 | A reply is forged | M | MAC under the invite secret, signed | core `invite_reply_roundtrip_and_tamper` |
+| T17 | Impersonation in the UI | M | Contacts are named locally; sigils and hash rows derive from the pool ID | UX C3 |
+
+### 4.3 Hubs and the network
+
+| ID | Threat | Status | Mitigation | Test |
+|---|---|---|---|---|
+| T18 | Man in the middle of a device–hub session (AC1) | M | DTLS with fingerprints from the signed ticket; attestation binds both fingerprints to keys | core `attestation_binds_fingerprints` |
+| T19 | A stranger floods a hub with sessions or frames (AC4) | M | Session cap; per-address rate limit on new sessions; per-session frame rate limit | hub `limits` tests |
+| T20 | Someone using a shared hub fills its disk (AC3) | M | Per-pool storage quota for shared pools; attachment size cap | hub `quota` tests |
+| T21 | Oversized or endless pool logs | M | Log length and frame size caps | core/hub tests |
+| T22 | A hub serves conversations to non-participants | M | Hub rule enforced on every frame; sessions of suspended keys dropped | e2e share/fetch |
+| T23 | A contact publishes a hub record that makes other hubs send packets elsewhere (reflection) | A | Couriers send one DTLS handshake per record change, at most every 10 minutes, for 7 days | — |
+| T24 | Network observers learn who uses which hub and when (AC1) | A | No anonymity layer; documented | — |
+| T25 | A hub or its owner learns metadata (AC2) | A | Shown on the sharing switch (D42); content sealed | UX C3, HB1 |
+
+### 4.4 Code and the web
+
+| ID | Threat | Status | Mitigation | Test |
+|---|---|---|---|---|
+| T26 | saymore.fyi serves tampered app files (AC7) | M | Service worker installs only files matching the signed manifest; updates wait for the user | e2e sw |
+| T27 | saymore.fyi replaces the service worker itself (AC7) | A | Detectable by reproducible builds and mirrors, not preventable | — |
+| T28 | Release key compromise (in CI) | O | Review item: offline signing | — |
+| T29 | Script injection through names, messages, file names, hub data (AC3, AC2) | M | All dynamic text escaped; strict CSP (`script-src 'self'`); attachments via blob URLs, downloads forced | e2e spec (hostile names rendered as text) |
+| T30 | Links carrying secrets leak via the server or referrer (AC8) | M | Secrets in the URL fragment, cleared on load; `no-referrer` | e2e spec (fragment cleared) |
+| T31 | A page in another origin frames or drives saymore | M | `frame-ancestors 'none'`, COOP same-origin | deploy/site/Caddyfile |
+| T32 | A stale app version stays in use | M | The service worker changes with every release; the update offer on every screen | e2e sw |
+| T33 | Supply chain (npm, crates) | M | No runtime npm dependencies; dev tools pinned; `cargo audit` in CI | CI |
+
+### 4.5 Hub host and setup
+
+| ID | Threat | Status | Mitigation | Test |
+|---|---|---|---|---|
+| T34 | Compromise of the hub process spreads on the host | M | Dedicated user, systemd sandbox, no capabilities, one UDP port | `systemd-analyze security` |
+| T35 | The setup probe is abused or tracks hubs (AC7) | M | Probes only the requester's /64, rate-limited, stores nothing | probe tests |
+| T36 | A tampered hub update | M | Updates verified against the signed manifest | hub `update` tests |
+
+## 5. Known limits (for users)
+
+- Calls and messages are end-to-end encrypted; metadata is not hidden from hubs or the network.
+- A device without the device lock can be used by anyone who can open its browser.
+- Two people without hubs can't talk; a conversation is offline while none of its hubs is.
+- iOS: background behaviour and the camera in installed web apps need real-device testing (S5).

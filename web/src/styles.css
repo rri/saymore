@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* One phone-sized column (§10.1). Every space and size comes from the scales below: spacing on a
+/* Module styles — the look (UX_SPEC §1–2): checked by tests/visual/states.spec.mjs (layout,
+   touch sizes, contrast in light and dark) and tests/e2e/spec.spec.mjs (F5, H1, C1).
+   One phone-sized column (§10.1). Every space and size comes from the scales below: spacing on a
    4 px grid (--s*), touch targets of 48 px (--tap), two radii, one column width. */
 :root {
   --s1: 0.25rem;
@@ -78,8 +80,12 @@ button, a.button { font: inherit; color: inherit; background: var(--panel); bord
 button:hover:not(:disabled), a.button:hover { background: var(--hover); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.primary, a.button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+/* F5: hovering keeps a primary button's colour (only darker), so its text stays readable. */
+button.primary:hover:not(:disabled), a.button.primary:hover { background: var(--accent); filter: brightness(0.9); }
 button.danger { color: var(--danger); }
-button.icon { background: none; border: none; min-width: var(--tap); padding: 0; font-size: 1.375rem; line-height: 1; }
+button.icon { background: none; border: none; min-width: var(--tap); padding: 0; font-size: 1.375rem; line-height: 1; color: var(--fg); }
+button.icon svg { width: 1.5rem; height: 1.5rem; }
+button.icon:hover:not(:disabled) { background: var(--hover); }
 button.icon.back { font-size: 2rem; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -88,7 +94,7 @@ button.icon.back { font-size: 2rem; }
 .screen { height: 100%; display: flex; flex-direction: column; }
 .bar { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: calc(var(--tap) + var(--s4)); padding: var(--s2); border-bottom: var(--line-w) solid var(--line); }
 .bar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); padding-inline: var(--s2); }
-.bar-text { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .bar-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-brand { display: inline-flex; align-items: center; gap: var(--s2); }
 .body { flex: 1; min-height: 0; overflow: auto; padding: var(--s4); }
@@ -98,7 +104,8 @@ button.icon.back { font-size: 2rem; }
 .banner { padding: var(--s2) var(--s4); background: var(--accent-soft); border-bottom: var(--line-w) solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .banner.danger { background: var(--danger-soft); }
 .banner.ok { background: var(--ok-soft); }
-.banner button { min-height: calc(var(--tap) - var(--s2)); }
+.banner button { min-height: var(--tap); }
+.banner .banner-text { flex: 1 1 12rem; }
 
 /* ---- lists of rows (settings, devices, conversations, members) ---- */
 .list { list-style: none; margin: 0 calc(-1 * var(--s4)) var(--s4); padding: 0; display: grid; }
@@ -136,6 +143,7 @@ pre.cmds { font-family: var(--mono); background: var(--panel); padding: var(--s3
 /* ---- welcome ---- */
 .welcome .body { display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .brand { display: grid; justify-items: center; gap: var(--s3); margin-bottom: var(--s4); }
+@media (prefers-color-scheme: dark) { .brand-word, .home-brand .brand-word { filter: brightness(1.7) saturate(0.9); } }
 .tagline { color: var(--muted); font-family: var(--mono); font-size: 0.875rem; white-space: nowrap; }
 
 /* ---- a conversation ---- */
@@ -170,7 +178,6 @@ pre.cmds { font-family: var(--mono); background: var(--panel); padding: var(--s3
 .viewfinder { position: relative; width: 100%; aspect-ratio: 3 / 4; max-height: 60vh; border-radius: var(--r); overflow: hidden; background: #000; }
 .viewfinder video { width: 100%; height: 100%; display: block; object-fit: cover; }
 img.photo { display: block; width: 100%; max-height: 40vh; object-fit: contain; border-radius: var(--r); margin-bottom: var(--s4); background: #000; }
-button.icon.cam { color: var(--fg, currentColor); }
 .aim { position: absolute; inset: 12%; border: 3px solid rgba(255, 255, 255, 0.8); border-radius: var(--r); pointer-events: none; }
 .say { text-align: center; }
 .sync progress, .messages progress { width: 100%; height: var(--s2); }
@@ -188,8 +195,11 @@ button.icon.cam { color: var(--fg, currentColor); }
 .videos video.self { position: absolute; width: 9rem; height: 12rem; right: var(--s4); bottom: 5rem; z-index: 1; }
 .call-bar { flex: none; display: flex; justify-content: space-between; align-items: center; padding: var(--s3) var(--s4); color: #fff; }
 .call-bar .danger { background: var(--danger); color: #fff; border: none; }
+.call-bar .lock { color: #9fe0b8; }
+@media (prefers-color-scheme: dark) { .call-bar .danger { background: #d93636; } }
 
 /* ---- notices ---- */
 .toasts { position: fixed; bottom: calc(var(--tap) * 2 + var(--s8)); left: 50%; transform: translateX(-50%); display: grid; gap: var(--s2); z-index: 30; width: min(calc(var(--column) - var(--s8)), calc(100% - var(--s8))); }
 .toast { background: var(--fg); color: var(--bg); padding: var(--s2) var(--s4); border-radius: var(--r-s); }
 .toast.error { background: var(--danger); color: #fff; }
+@media (prefers-color-scheme: dark) { .toast.error { background: #b42323; } }

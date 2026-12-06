@@ -53,7 +53,8 @@ impl Store {
              CREATE TABLE IF NOT EXISTS proposals (hash BLOB PRIMARY KEY, op BLOB NOT NULL, created INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS remote_cursors (hub BLOB NOT NULL, conv BLOB NOT NULL, cursor INTEGER NOT NULL, PRIMARY KEY (hub, conv));
              CREATE TABLE IF NOT EXISTS grants (pool BLOB PRIMARY KEY, granted INTEGER NOT NULL, revoked INTEGER);
-             CREATE TABLE IF NOT EXISTS blob_pools (hash BLOB NOT NULL, pool BLOB NOT NULL, PRIMARY KEY (hash, pool));",
+             CREATE TABLE IF NOT EXISTS blob_pools (hash BLOB NOT NULL, pool BLOB NOT NULL, PRIMARY KEY (hash, pool));
+             CREATE TABLE IF NOT EXISTS usage (pool BLOB PRIMARY KEY, bytes INTEGER NOT NULL);",
         )
         .map_err(e)?;
         let blobs = dir.join("blobs");
@@ -411,6 +412,22 @@ impl Store {
         .unwrap_or_default()
     }
 
+    /// Bytes a shared pool has stored here (messages and attachments, T20).
+    pub fn usage(&self, pool: &Hash) -> u64 {
+        self.db
+            .query_row("SELECT bytes FROM usage WHERE pool=?1", [&pool[..]], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|b| b as u64)
+            .unwrap_or(0)
+    }
+    pub fn add_usage(&self, pool: &Hash, bytes: u64) {
+        let _ = self.db.execute(
+            "INSERT INTO usage (pool, bytes) VALUES (?1, ?2) ON CONFLICT(pool) DO UPDATE SET bytes=bytes+excluded.bytes",
+            params![&pool[..], bytes as i64],
+        );
+    }
+
     /// Records which pool uploaded an attachment, so a purge knows whose it is.
     pub fn add_blob_pool(&self, hash: &Hash, pool: &Hash) {
         let _ = self.db.execute(
@@ -455,9 +472,11 @@ impl Store {
                 .execute("DELETE FROM pools WHERE pool=?1", [&pool[..]])
                 .map_err(e)?;
         }
-        self.db
-            .execute("DELETE FROM grants WHERE pool=?1", [&pool[..]])
-            .map_err(e)?;
+        for t in ["grants", "usage"] {
+            self.db
+                .execute(&format!("DELETE FROM {t} WHERE pool=?1"), [&pool[..]])
+                .map_err(e)?;
+        }
         Ok(())
     }
 

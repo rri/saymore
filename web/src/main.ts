@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { app, changed, load, parseLink } from './app.ts';
-import { initCore } from './core.ts';
-import { render, setUpdate, start } from './ui.ts';
+// Module main — boot: take a link out of the address bar (T30), load the core and storage,
+// start the interface, and offer verified updates (D19, F3).
+
+import { initCore } from './core/wasm.ts';
+import { load, parseLink } from './domain/api.ts';
+import { app } from './domain/state.ts';
+import { setUpdate, start } from './ui/app.ts';
 
 async function boot(): Promise<void> {
   // A link's fragment never reaches the server. Take it, then clear it from the address bar.
@@ -11,11 +15,9 @@ async function boot(): Promise<void> {
     history.replaceState(null, '', location.pathname + location.search);
   }
   await initCore();
-  await start();
+  start(document.getElementById('app')!);
   await load();
-  render();
   registerServiceWorker();
-  document.addEventListener('visibilitychange', () => changed());
 }
 
 /// The service worker checks each update against the signed release manifest and installs it

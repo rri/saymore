@@ -10,9 +10,9 @@ import * as esbuild from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'saymore-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
-await esbuild.build({ entryPoints: ['web/src/wire.ts', 'web/src/core.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
-const W = await import(join(dir, 'wire.js'));
-const C = await import(join(dir, 'core.js'));
+await esbuild.build({ entryPoints: ['web/src/proto/index.ts', 'web/src/core/wasm.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
+const W = await import(join(dir, 'proto', 'index.js'));
+const C = await import(join(dir, 'core', 'wasm.js'));
 await C.initCore(readFileSync('dist/saymore.wasm'));
 const V = JSON.parse(readFileSync('tests/vectors.json', 'utf8'));
 const b = (k) => W.unhex(V[k]);

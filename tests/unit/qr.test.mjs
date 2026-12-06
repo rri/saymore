@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The QR encoder (web/src/qr.ts) and the WASM reader (crates/saymore-wasm/src/qr.rs) agree, including
+// The QR encoder (web/src/media/qr.ts) and the WASM reader (crates/saymore-wasm/src/qr.rs) agree, including
 // through the distortions a camera adds: scale, rotation, perspective, blur, noise, uneven light
 // and mirroring.
 import { after, test } from 'node:test';
@@ -11,9 +11,9 @@ import * as esbuild from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'saymore-qr-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
-await esbuild.build({ entryPoints: ['web/src/qr.ts', 'web/src/core.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
-const Q = await import(join(dir, 'qr.js'));
-const C = await import(join(dir, 'core.js'));
+await esbuild.build({ entryPoints: ['web/src/media/qr.ts', 'web/src/core/wasm.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
+const Q = await import(join(dir, 'media', 'qr.js'));
+const C = await import(join(dir, 'core', 'wasm.js'));
 await C.initCore(readFileSync('dist/saymore.wasm'));
 
 let seed = 12345;

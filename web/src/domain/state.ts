@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Module domain/state — the app's data, change notification, notices and events.
+//
+// Spec:
+// - `app` holds everything the interface renders; modules change it and call `changed()`, which
+//   notifies subscribers once per microtask (coalesced).
+// - `notify(text, kind)` shows a notice for 6 s (UX F4).
+// - Events decouple modules: `on(name, fn)` / `emit(name, ...)`; `emit` awaits handlers in
+//   registration order and isolates their failures (logged, never thrown to the emitter).
+//   Events: 'own-pool' (this identity's log changed), 'pool' (any pool log changed, with its
+//   ID), 'hub-open' / 'hub-closed' (a hub connection, with it), 'unlocked'.
+// Tests: tests/unit/domain.test.mjs.
+
+import type { Bytes } from '../lib/bytes.ts';
+import type { StoredKey } from '../crypto/keys.ts';
+import type { HubConn } from '../net/hubconn.ts';
+import type { Content } from '../proto/msg.ts';
+import type { Op, PoolState } from '../proto/pool.ts';
+import type { InviteKind } from '../proto/link.ts';
+
+export const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
+
+export const GRACE_MS = 3600 * 1000;
+
+export interface Identity {
+  stored: StoredKey;
+  /// Empty while a new device waits to join an identity (D33).
+  pool: string;
+  created: number;
+}
+
+/// Your display name, shown only on your own devices (D36).
+export interface Profile {
+  name: string;
+  ts: number;
+}
+
+/// Sync preferences: what this device sends by camera (D32).
+export interface FetchSettings {
+  /// Recent conversations: weeks back, or 0 for everything.
+  weeks: 0 | 1 | 2 | 4;
+  /// Leave attachments out of camera syncs (the direct connection still carries them).
+  limit: boolean;
+}
+
+export interface Contact {
+  pool: string;
+  name: string;
+  added: number;
+  /// This identity lets them use its hubs (D42).
+  shareHub?: boolean;
+  /// They let this identity use theirs.
+  theyShare?: boolean;
+}
+
+export interface Conv {
+  id: string;
+  kind: 1 | 2;
+  peer?: string;
+  roster?: string; // hex of encoded roster
+  members: string[];
+  left: string[];
+  name?: string; // local name for a channel
+  cursors: Record<string, number>;
+  unread: number;
+  last: number;
+  readReceipts?: boolean;
+}
+
+export interface Msg {
+  id: string;
+  conv: string;
+  bytes: Bytes;
+  ts: number;
+  pool: string;
+  status: 'pending' | 'hub' | 'delivered' | 'read' | 'received';
+  read?: boolean;
+  /// Hubs known to hold this message.
+  hubs?: string[];
+  /// The readable content (D41): opened from the sealed message, or as sent.
+  plain?: Content;
+  /// Sealed with a key this device doesn't hold yet; opened when it arrives.
+  locked?: boolean;
+}
+
+export interface Issued {
+  secret: string;
+  kind: InviteKind;
+  note: string;
+  created: number;
+  expiry: number;
+  needsReply: boolean;
+  bound: string;
+  used?: boolean;
+}
+
+type Listener = () => void;
+
+export const app = {
+  ready: false,
+  storageError: '' as string,
+  identity: null as Identity | null,
+  profile: { name: '', ts: 0 } as Profile,
+  fetchSettings: { weeks: 2, limit: true } as FetchSettings,
+  /// Friendly names of this identity's devices ("Safari on iOS"), by public key (hex).
+  deviceNames: {} as Record<string, string>,
+  /// Pool changes still waiting for other devices' signatures, offered when they fetch.
+  outgoing: [] as Op[],
+  key: null as CryptoKey | null,
+  pools: new Map<string, { log: Bytes; st: PoolState }>(),
+  contacts: new Map<string, Contact>(),
+  convs: new Map<string, Conv>(),
+  msgs: new Map<string, Msg[]>(),
+  hubs: new Map<string, HubConn>(),
+  issued: [] as Issued[],
+  proposals: new Map<string, { op: Op; token: string }>(),
+  hubAdmin: new Map<string, Record<string, string>>(),
+  notices: [] as { id: number; text: string; kind: 'info' | 'error' }[],
+  call: null as null | {
+    conv: string;
+    hub: string;
+    pc: RTCPeerConnection;
+    local: MediaStream;
+    remote: Map<string, MediaStream>;
+    participants: string[];
+    /// Direct device-to-device (D2) rather than through the hub's SFU.
+    direct?: { peer: Bytes };
+    video: boolean;
+  },
+  incomingCalls: new Map<string, { from: string; ts: number; fromKey?: Bytes; offer?: string; video?: boolean }>(),
+  blobUrls: new Map<string, string>(),
+  transfers: new Map<string, { done: number; total: number }>(),
+  pendingLink: null as null | { kind: 'i' | 'r' | 'h'; data: Bytes },
+  /// Each hub's owner pool, from its attestation (hex → hex).
+  hubOwners: {} as Record<string, string>,
+  /// Hubs shared with this identity that the user switched off (they stay off).
+  disabledHubs: [] as string[],
+  /// The own hub this device uses (D42): kept while it works.
+  primaryHub: '' as string,
+};
+
+const listeners: Listener[] = [];
+
+export const subscribe = (l: Listener): void => void listeners.push(l);
+
+let scheduled = false;
+
+export function changed(): void {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    for (const l of listeners) l();
+  });
+}
+
+type Handler = (...args: never[]) => unknown;
+const handlers = new Map<string, Handler[]>();
+export function on<A extends unknown[]>(name: string, fn: (...args: A) => unknown): void {
+  handlers.set(name, [...(handlers.get(name) ?? []), fn as unknown as Handler]);
+}
+export async function emit(name: string, ...args: unknown[]): Promise<void> {
+  for (const fn of handlers.get(name) ?? []) {
+    try {
+      await (fn as (...a: unknown[]) => unknown)(...args);
+    } catch (e) {
+      console.warn(`${name}:`, e);
+    }
+  }
+}
+
+let noticeId = 0;
+
+export function notify(text: string, kind: 'info' | 'error' = 'info'): void {
+  const id = ++noticeId;
+  app.notices.push({ id, text, kind });
+  changed();
+  setTimeout(() => {
+    app.notices = app.notices.filter((n) => n.id !== id);
+    changed();
+  }, 6000);
+}

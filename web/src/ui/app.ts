@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Module ui/app — the interface: which screen shows, and what each action does.
+//
+// Spec:
+// - Before the conversation list: ui/screens/start. Then the stack's top screen, the call
+//   screen over it during a call, and the notices.
+// - Actions are `data-action` attributes; clicks act, except on forms (submit), selects and
+//   checkboxes (change) — a re-render on click would close a select's list.
+// - After each render: call streams are attached, the conversation on top is marked read (never
+//   during rendering), the title shows the unread count, kept elements resume.
+// Tests: tests/e2e/*.spec.mjs, tests/visual/states.spec.mjs.
+
+import { newRecoveryCode } from '../crypto/keys.ts';
+import * as A from '../domain/api.ts';
+import { app, subscribe } from '../domain/state.ts';
+import { cameraAttached } from '../media/camera.ts';
+import { mount, rerender, slot } from './dom.ts';
+import { frame, toasts, ui } from './frame.ts';
+import { type Screen, onChange, onEnter, onLeave, pop, push, stack, top } from './nav.ts';
+import { type Action, type Ctx, guarded } from './parts.ts';
+import { attachMedia, callView, conversation, convActions, home, info, newChannel } from './screens/convs.ts';
+import { accept, camera, invite, linkActions, pair, paste, photo, processPendingLink, reply } from './screens/links.ts';
+import { devices, hubs, prefs, profile, recovery, resolve, security, settings, settingsActions } from './screens/settings.ts';
+import { startActions, startView } from './screens/start.ts';
+import { startSync, stopSync, syncAttached, syncElement, syncTitle } from './screens/sync.ts';
+
+async function afterUnlock(): Promise<void> {
+  A.connectHubs();
+  await processPendingLink();
+}
+
+function screen(s: Screen): string {
+  switch (s.t) {
+    case 'home':
+      return home();
+    case 'conv':
+      return app.convs.has(s.id) ? conversation(app.convs.get(s.id)!) : home();
+    case 'info':
+      return info(s.conv);
+    case 'invite':
+      return invite(s.link);
+    case 'paste':
+      return paste();
+    case 'accept':
+      return accept(s.inv);
+    case 'reply':
+      return reply(s.link, s.name);
+    case 'pair':
+      return pair(s.inv);
+    case 'channel':
+      return newChannel();
+    case 'settings':
+      return settings();
+    case 'profile':
+      return profile();
+    case 'security':
+      return security();
+    case 'devices':
+      return devices();
+    case 'prefs':
+      return prefs();
+    case 'hubs':
+      return hubs();
+    case 'recovery':
+      return recovery(s.code, s.replacing);
+    case 'resolve':
+      return resolve();
+    case 'sync':
+      return frame({ title: syncTitle(), body: slot('sync', syncElement) });
+    case 'camera':
+      return camera();
+    case 'photo':
+      return photo(s.url);
+  }
+}
+
+function view(): { html: string; key: string } {
+  const pre = startView(afterUnlock);
+  const html = pre ? pre.html : `<div class="app">${screen(top())}</div>${app.call ? callView() : ''}`;
+  return { html: html + toasts(), key: pre ? pre.key : `${stack.length}:${top().t}` };
+}
+
+function after(): void {
+  attachMedia();
+  syncAttached();
+  cameraAttached();
+  const s = top();
+  if (!startView(afterUnlock) && s.t === 'conv' && document.visibilityState === 'visible') void A.markRead(s.id);
+  const unread = [...app.convs.values()].reduce((n, c) => n + c.unread, 0);
+  document.title = unread ? `(${unread}) saymore` : 'saymore';
+}
+
+const GO: Record<string, (s: Screen) => Screen> = {
+  settings: () => ({ t: 'settings' }),
+  profile: () => ({ t: 'profile' }),
+  security: () => ({ t: 'security' }),
+  devices: () => ({ t: 'devices' }),
+  prefs: () => ({ t: 'prefs' }),
+  hubs: () => ({ t: 'hubs' }),
+  invite: () => ({ t: 'invite' }),
+  paste: () => ({ t: 'paste' }),
+  camera: () => ({ t: 'camera' }),
+  channel: () => ({ t: 'channel' }),
+  resolve: () => ({ t: 'resolve' }),
+  info: (s) => (s.t === 'conv' ? { t: 'info', conv: s.id } : s),
+};
+
+const actions: Record<string, Action> = {
+  back: () => pop(),
+  go: ({ d, s }) => {
+    if (d.go === 'hubs') for (const t of A.ownedHubs()) A.hubAdmin(A.hex(t.hub));
+    const next = GO[d.go!]?.(s);
+    if (next && next !== s) push(next);
+  },
+  update: () => ui.updateReady?.(),
+  ...startActions(afterUnlock),
+  ...convActions,
+  ...linkActions,
+  ...settingsActions,
+};
+
+async function act(el: HTMLElement, e: Event): Promise<void> {
+  const fn = actions[el.dataset.action!];
+  if (!fn) return;
+  const ctx: Ctx = { el, e, d: el.dataset, s: top() };
+  await fn(ctx);
+}
+
+/// A verified update is waiting (F3).
+export function setUpdate(apply: () => void, info: string): void {
+  ui.updateReady = apply;
+  ui.updateInfo = info;
+  rerender();
+}
+
+// Screens that run something start it when they come on top, and stop it when they go.
+onEnter((s) => {
+  if (s.t === 'sync') startSync(s.mode, () => pop(), s.camera);
+});
+onLeave((s) => {
+  if (s.t === 'sync') stopSync();
+});
+onChange(() => rerender());
+
+export function start(root: HTMLElement): void {
+  mount(root, view, after);
+  subscribe(rerender);
+  document.addEventListener('saymore-recovery', () => {
+    if (top().t === 'sync') pop();
+    push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' });
+  });
+  root.addEventListener('click', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    if (!el || el.tagName === 'FORM' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'checkbox')) return;
+    void act(el, e);
+  });
+  // One file input for the app's life, outside the rendered page: a render while the file
+  // picker is open would otherwise replace it and lose the choice.
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.id = 'file';
+  file.hidden = true;
+  document.body.append(file);
+  file.addEventListener('change', () => {
+    const f = file.files?.[0];
+    const s = top();
+    file.value = '';
+    if (f && s.t === 'conv') void guarded(() => A.sendFile(s.id, f));
+  });
+  root.addEventListener('change', (e) => {
+    const el = e.target as HTMLElement;
+    if (el.dataset.action) void act(el, e);
+  });
+  root.addEventListener('submit', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    if (el) void act(el, e);
+  });
+  root.addEventListener('keydown', (e) => {
+    const t = e.target as HTMLElement;
+    if (t.id === 'compose' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      t.closest('form')?.requestSubmit();
+    } else if (t.id === 'pin' && e.key === 'Enter') document.querySelector<HTMLElement>('[data-action=unlock]')?.click();
+  });
+  document.addEventListener('visibilitychange', () => rerender());
+  rerender();
+}

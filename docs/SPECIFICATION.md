@@ -241,6 +241,17 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   (no STUN), with the offer/answer relayed with `SIGNAL`; otherwise,
   and for channels, each device opens a call connection to the hub's SFU (`CALL_JOIN`, then
   renegotiation through `CALL_SDP`/`CALL_ANSWER`) on the same UDP port.
+- **Call signals (D46):** a `SIGNAL` payload is conv[32] ‖ key id[16] ‖ nonce[12] ‖ AES-256-GCM
+  ciphertext of `kind:JSON` under the conversation key, with associated data conv ‖ sender
+  device ‖ recipient device. Recipients drop anything that doesn't open.
+- **Call frames (D46):** each sender's frame key is HKDF-SHA-256(conversation key, salt = conv,
+  info = "saymore/call/1" ‖ device key). A sealed frame is clear prefix (VP8: 10 bytes on key
+  frames, 3 otherwise; Opus: 1) ‖ ciphertext and tag ‖ key id[0..8] ‖ device key[0..4] ‖
+  counter:u64; nonce = device key[0..4] ‖ counter; associated data = prefix ‖ trailer. Counters
+  start at a random value per call; receivers keep a 64-frame replay window per sender.
+- **Limits (hub):** 20 new sessions a minute per /64; 300 frames a second per session (bursts of
+  600); shared pools' storage capped at `guest_quota_mb` (default 1024); pool logs capped at
+  10,000 operations and 4 MiB.
 
 ## 7. Releases
 

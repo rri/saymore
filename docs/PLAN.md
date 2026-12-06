@@ -191,7 +191,7 @@ For the conversations its pools are in, a hub:
 - Transfers resume after interruption. The size limit is D20.
 
 ### 8.4 Calls
-- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2). **Call media through the SFU is not yet end-to-end encrypted** (open item after D41): it needs frame encryption in the browser (encoded transforms).
+- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2). **Every frame is end-to-end encrypted (D46)**: sealed per sender in the browser (encoded transforms), so the SFU forwards frames it can't read; call signals are sealed under the conversation key. A browser that can't encrypt frames doesn't call.
 - The cap is **adaptive** (D21): the hub measures its upload bandwidth, sets the participant cap from it, and lowers video quality as people join. When a direct path between two devices fails, the hub relays their encrypted traffic (D30) rather than terminating it, so 1:1 calls stay end-to-end between devices.
 
 ## 9. Onboarding, invites and device linking
@@ -380,6 +380,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D42 | Using a contact's hub | — | **decided (round 4):** a per-contact switch grants use of your hubs; the contact's devices add them automatically, in order of first appearance, one in use at a time and kept while it works; a hub switched off stays off; on revocation the hub keeps the data 7 days, then erases it. A person can have a hub (own or shared) and add contacts, or have none and add contacts who have one |
 | D43 | Reading codes | Ask people to point their phone's camera | **decided (round 4): a camera button in the app** beside Settings, for codes and photos; "Paste a link" on its screen |
 | D44 | Admitting devices and changing hubs | Quorum | **decided (round 4): any one device** may admit a new device and add or remove a hub; other key changes keep quorum |
+| D46 | Calls through a hub | Frame encryption, or refuse | **decided (round 5): every call frame sealed per sender** (AES-GCM, key from the conversation key and the sender's device key, codec header left readable, replay window); call signals sealed and authenticated; browsers without encoded transforms refuse to call |
+| D47 | Rewrite | Web app only, or everything | **decided (round 5): web app, core and hub rewritten as specified, tested modules** (docs/MODULES.md), wire protocol unchanged; plain TypeScript, no framework, no runtime dependencies |
 | D45 | Hub port | UDP 443 | **revised (round 4): one UDP port from 5051–5060**, the first free one at setup, kept after that; no capability needed |
 
 ## 16. Implementation status (2026-12-04)
@@ -453,3 +455,18 @@ version could stay stuck behind its lock screen). Departure noted: when a 1:1 ca
 fails, the implementation joins the hub's SFU rather than relaying encrypted traffic (D30), so
 that media is readable at the hub until call encryption is done. Channel keys change at the
 next message after a member leaves or changes its box key, not at once.
+
+**Round 5 (2026-12-05):** call media and call signals end-to-end encrypted (D46). The interaction
+spec (docs/UX_SPEC.md) and a structured threat model (docs/THREAT_MODEL.md) were written from a
+static analysis and a visual inspection of every screen in light and dark
+(`tests/visual/states.spec.mjs`); conformance tests (`tests/e2e/spec.spec.mjs`) cite their IDs.
+Bugs the previous implementation had, now fixed: a hovered primary button lost its colour (text
+contrast 1.3:1); banner buttons below touch size; a lone "New channel" at half width; conversation
+titles cut off with room to spare; small files shown as "0.0 MB"; a 1:1 call announced as "calling
+in" itself; nothing saying calls are encrypted; no way back from "Link this device"; channel
+members unordered; the dark-mode error notice at 2.5:1; a file picked while the page re-rendered
+was lost; reply waiters that outlived their timeout swallowed later errors; read receipts sent from
+inside rendering; mismatched glyph icons. Threats closed: hub-side SDP tampering (sealed signals),
+frame replay, session and frame floods (rate limits), disk exhaustion by guests (quotas), oversized
+logs (caps). The web app, core and hub were then rewritten as the modules in docs/MODULES.md
+(D47).

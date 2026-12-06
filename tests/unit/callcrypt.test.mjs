@@ -10,8 +10,8 @@ import * as esbuild from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'saymore-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
-await esbuild.build({ entryPoints: ['web/src/callcrypt.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
-const K = await import(join(dir, 'callcrypt.js'));
+await esbuild.build({ entryPoints: ['web/src/crypto/callframes.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
+const K = await import(join(dir, 'callframes.js'));
 
 const convKey = new Uint8Array(32).fill(7);
 const conv = new Uint8Array(32).fill(1);
@@ -62,4 +62,23 @@ test('each sender has its own key, and counters never repeat a nonce', async () 
   assert.equal(K.clearBytes('video', 'delta', 100), 3);
   assert.equal(K.clearBytes('audio', undefined, 100), 1);
   assert.equal(K.clearBytes('video', 'key', 4), 4);
+});
+
+test('T4: a replayed frame is dropped; reordered frames within the window are not', async () => {
+  const a = await keysFor(alice, [alice, bob]);
+  const b = await keysFor(bob, [alice, bob]);
+  const ctr = K.newCounter();
+  const frames = [];
+  for (let i = 0; i < 5; i++) frames.push(await K.sealFrame(new Uint8Array(40).fill(i).buffer, 'audio', undefined, a, ctr));
+  const seen = new Map();
+  assert.ok(await K.openFrame(frames[1], 'audio', undefined, b, seen));
+  assert.ok(await K.openFrame(frames[0], 'audio', undefined, b, seen), 'late but new');
+  assert.equal(await K.openFrame(frames[1], 'audio', undefined, b, seen), null, 'replayed');
+  assert.ok(await K.openFrame(frames[4], 'audio', undefined, b, seen));
+  assert.equal(await K.openFrame(frames[4], 'audio', undefined, b, seen), null, 'replayed');
+  // A forged frame doesn't move the window.
+  const forged = new Uint8Array(frames[3].slice(0));
+  forged[2] ^= 1;
+  assert.equal(await K.openFrame(forged.buffer, 'audio', undefined, b, seen), null);
+  assert.ok(await K.openFrame(frames[3], 'audio', undefined, b, seen));
 });

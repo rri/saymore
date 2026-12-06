@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The LT fountain code (web/src/fountain.ts) rebuilds payloads from frames caught in any order,
+// The LT fountain code (web/src/media/fountain.ts) rebuilds payloads from frames caught in any order,
 // with frames missed, and needs only a few frames more than the payload's block count.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import * as esbuild from 'esbuild';
 
 const dir = mkdtempSync(join(tmpdir(), 'saymore-fountain-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
-await esbuild.build({ entryPoints: ['web/src/fountain.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
+await esbuild.build({ entryPoints: ['web/src/media/fountain.ts'], bundle: true, format: 'esm', outdir: dir, logLevel: 'error' });
 const { FountainEncoder, FountainDecoder } = await import(join(dir, 'fountain.js'));
 
 let seed = 7;
