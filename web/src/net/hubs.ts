@@ -123,7 +123,7 @@ export async function oneShot(t: Ticket): Promise<HubConn> {
   if (existing?.state === 'open') return existing;
   const c = open(t);
   await waitFor(c, [F.WELCOME], 20_000).catch(() => {
-    throw new Error('Couldn’t reach the hub in this link. It may be offline; try again later.');
+    throw new Error('Couldn’t reach the hub in this link. It may be offline. Try again later.');
   });
   return c;
 }
@@ -169,13 +169,43 @@ export function waitFor(c: HubConn, types: number[], ms = 20_000): Promise<Frame
   });
 }
 
-export function errorText(f: Frame): string {
+/// What a hub's refusal means to the user (F4). Hubs name the rule that failed; the ones a user can
+/// act on are said in the app's words, every other one is a fault the user can't fix, said as
+/// such (its detail goes to the console).
+const HUB_ERRORS: [RegExp, string][] = [
+  [/already used/i, 'This invite was already used. Ask for a new one.'],
+  [/invite is for someone else/i, 'This invite is for someone else.'],
+  [/unknown invite|not redeemable/i, 'This invite isn’t valid on its hub. Ask for a new one.'],
+  [/pairing code was used or has expired/i, 'This pairing link was used or has expired. Run saymore-hub pair on the hub again.'],
+  [/unknown pairing code/i, 'This pairing link isn’t from that hub. Run saymore-hub pair on the hub again.'],
+  [/paired with another identity/i, 'This hub is paired with another identity. To pair it with yours, run saymore-hub pair on the hub again and confirm.'],
+  [/isn['’]t paired yet/i, 'This hub isn’t paired yet. Run saymore-hub pair on the hub.'],
+  [/only a device of the pool can pair/i, 'Only a device of your identity can pair a hub.'],
+  [/only the owner['’]s devices share/i, 'Only the hub owner’s devices can share this hub.'],
+  [/only your own devices can manage/i, 'Only your own devices can manage this hub.'],
+  [/space for you is full/i, 'Your space on this hub is full.'],
+  [/attachment too large/i, 'This file is larger than the hub allows.'],
+  [/no such attachment/i, 'That attachment is no longer on the hub.'],
+  [/doesn['’]t match its hash/i, 'The attachment was damaged on the way. Send it again.'],
+  [/too many requests/i, 'Too many requests at once. Wait a moment, then try again.'],
+  [/doesn['’]t serve that conversation|unknown conversation|not a member/i, 'This hub doesn’t carry that conversation.'],
+];
+
+/// The user's words for a hub's refusal, or null for a fault the user can't act on.
+function knownError(f: Frame): string | null {
+  let said = '';
   try {
-    return fromUtf8(f.vals[1] as Bytes);
+    said = fromUtf8(f.vals[1] as Bytes);
   } catch {
-    return 'The hub refused that.';
+    /* no text */
   }
+  const known = HUB_ERRORS.find(([re]) => re.test(said));
+  if (!known) console.warn('hub refused:', said || f.vals[0]);
+  return known?.[1] ?? null;
 }
+
+/// A refusal of something the user asked for: always said.
+export const errorText = (f: Frame): string => knownError(f) ?? 'Your hub couldn’t do that. Try again. If it keeps happening, update saymore and the hub.';
 
 // ---- routing ------------------------------------------------------------------------------------
 
@@ -201,7 +231,12 @@ function onFrame(c: HubConn, f: Frame): void {
 async function dispatch(c: HubConn, f: Frame, consumed: boolean): Promise<void> {
   const hs = handlersFor(f.t);
   for (const h of hs) await h(c, f, consumed);
-  if (!hs.length && f.t === F.ERROR) notify(errorText(f), 'error');
+  // A refusal nobody is waiting for (of something sent in the background): said only when the
+  // user can do something about it.
+  if (!hs.length && f.t === F.ERROR) {
+    const text = knownError(f);
+    if (text) notify(text, 'error');
+  }
 }
 
 // ---- hub administration (own hubs) ----------------------------------------------------------

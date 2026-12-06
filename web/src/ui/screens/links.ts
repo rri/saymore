@@ -84,12 +84,12 @@ export async function processPendingLink(): Promise<void> {
   try {
     if (p.kind === 'i') {
       const inv = A.inspectInvite(p.data);
-      if (inv.kind === A.InviteKind.Device) A.notify('Devices now link by camera: Options → Devices → Link a new device.', 'error');
+      if (inv.kind === A.InviteKind.Device) A.notify('This is an old device link. Devices now link by camera: Options → Devices → Link a new device.', 'error');
       else if (inv.kind === A.InviteKind.HubPairing) push({ t: 'pair', inv });
       else push({ t: 'accept', inv });
     } else if (p.kind === 'r') {
       await A.acceptReply(p.data);
-      A.notify('Connected.');
+      A.notify('Contact added.');
     } else {
       push({ t: 'pair', inv: A.inspectInvite(p.data) });
     }
@@ -173,7 +173,7 @@ export const linkActions: Record<string, Action> = {
   copy: ({ d }) =>
     navigator.clipboard.writeText(d.text!).then(
       () => A.notify('Copied.'),
-      () => A.notify('Couldn’t copy; select the text instead.', 'error'),
+      () => A.notify('Couldn’t copy. Select the text and copy it instead.', 'error'),
     ),
   share: ({ d }) => navigator.share({ text: d.text!, title: 'saymore' }).catch(() => undefined),
 };

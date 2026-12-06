@@ -48,7 +48,7 @@ async function shrink(file: File): Promise<File> {
 async function upload(h: HubConn, hash: Bytes, data: Bytes, progress: (done: number) => void): Promise<void> {
   for (let off = 0; off < data.length || off === 0; off += F.CHUNK) {
     await h.drain();
-    if (!h.send({ t: F.BLOB_PUT, vals: [hash, off, data.length, data.subarray(off, off + F.CHUNK)] })) throw new Error('The hub connection closed.');
+    if (!h.send({ t: F.BLOB_PUT, vals: [hash, off, data.length, data.subarray(off, off + F.CHUNK)] })) throw new Error('The connection to the hub closed. Send it again.');
     progress(Math.min(off + F.CHUNK, data.length));
     if (data.length === 0) break;
   }

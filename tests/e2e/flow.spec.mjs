@@ -56,7 +56,7 @@ test('the whole flow', async () => {
   const eve = await newUser('chromium');
   await createIdentity(eve, link);
   await accept(eve, 'Alice');
-  await expect(eve.locator('.toast.error', { hasText: 'already used' })).toBeVisible();
+  await expect(eve.locator('.notice.alert', { hasText: 'already used' })).toBeVisible();
 
   // Messages, delivery receipts.
   await openConv(alice, 'Bob');
@@ -103,7 +103,7 @@ test('the whole flow', async () => {
   await openConv(carol, 'Alice');
   await openConv(alice, 'Carol');
   await alice.click('[data-action=call][data-video="1"]');
-  await expect(carol.locator('.banner.ok')).toContainText('calling');
+  await expect(carol.locator('.notice.ring')).toContainText('calling');
   await carol.click('[data-action=join-call]');
   await expect(alice.locator('.call-bar')).toContainText('direct');
   await remoteVideo(alice);
@@ -114,7 +114,7 @@ test('the whole flow', async () => {
   // A channel call goes through the hub's SFU.
   await openConv(alice, 'Plans');
   await alice.click('[data-action=call][data-video="1"]');
-  await expect(carol.locator('.banner.ok')).toContainText('calling');
+  await expect(carol.locator('.notice.ring')).toContainText('calling');
   await carol.click('[data-action=join-call]');
   await expect(alice.locator('.call-bar')).toContainText('2 in call');
   await expect(alice.locator('.call-bar')).toContainText('via hub');

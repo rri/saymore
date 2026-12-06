@@ -39,7 +39,7 @@ async function newUser() {
 async function shot(page, name) {
   await page.waitForTimeout(400);
   await page.evaluate(() => {
-    for (const t of document.querySelectorAll('.toasts')) t.style.display = 'none';
+    for (const t of document.querySelectorAll('.notice[data-transient]')) t.style.display = 'none';
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.screenshot({ path: join(OUT, `mobile-${name}-${scheme}.png`) });
@@ -135,7 +135,7 @@ test('README screenshots', async () => {
   // A video call.
   await openConv(alice, 'Bob');
   await alice.click('[data-action=call][data-video="1"]');
-  await expect(bob.locator('.banner.ok')).toBeVisible();
+  await expect(bob.locator('.notice.ring')).toBeVisible();
   await bob.click('[data-action=join-call]');
   await expect(alice.locator('.call-bar')).toBeVisible();
   await alice.waitForTimeout(3000);

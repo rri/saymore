@@ -32,8 +32,8 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
   pressed pointer.
 - **P9 Every state readable in light and dark.** Text contrast ≥ 4.5:1 for body text and ≥ 3:1
   for large text and controls, in both schemes, in every state (hover, focus, disabled).
-- **P10 Calm feedback.** Results appear as a toast (6 s, `role=status`); errors as a red toast
-  with the message from the failing step. An action that takes time disables only its own
+- **P10 Calm feedback.** Every notice is the same card in the same place (F4): a result ("Saved.")
+  leaves after 6 s; an error, with the message from the failing step, stays until dismissed. An action that takes time disables only its own
   button; everything else stays usable. Anything on its way out says so ("Sending…").
 - **P11 Spacing has rules.** Space separates groups, never items of one group: icon buttons are
   one size (44 px, a 24 px glyph), sit 4 px apart and show their extent on hover and press; text
@@ -43,12 +43,21 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
 
 - **F1 Bar:** Back (except at the bottom of the stack and on one-off screens), the title (or a
   conversation's contact and status), then icon tools.
-- **F2 Banners** under the bar, in this order: joining, suspended (with Contest), dispute (with
-  Settle), each pending proposal (with Approve / Ignore), the update offer (with Update), incoming
-  calls (with Join / Dismiss). Banner buttons are full touch size (P2).
+- **F2 States that need the user** are notices (F4), first, in this order: joining, suspended
+  (with Contest), dispute (with Settle), each pending proposal (with Approve / Ignore), incoming
+  calls (with Join / Dismiss), the update offer (with Update). They stay while they apply.
 - **F3 The update offer** appears on every screen, including welcome and lock, whenever a newer
   verified release is waiting; Update activates it and reloads.
-- **F4 Toasts** stack above the footer and leave after 6 s.
+- **F4 Notices: one card, one place.** Every notice is a card in one stack under the bar (over
+  a call, at its top): its words, then its buttons on the right (full touch size, P2), wrapping
+  under the words on a narrow screen. Kinds: a result leaves after 6 s; an error carries a red
+  mark (an icon and a red left edge, never a red background) and stays until Dismiss; a question
+  (before anything that can't be undone) leads with the question in bold, says what follows,
+  and stays until its answer: the step's own name ("Suspend", "Sign out") or Cancel. A call
+  ringing has a green edge. No other dialog, toast or alert exists. Wording: a result in the past
+  tense ("Contact added."); an error says what happened, then the way out, in whole sentences; a
+  wait says "Waiting for…". A hub's refusal is said in the app's words; one the user can't act
+  on says "Your hub couldn't do that.", and one of something sent in the background isn't said.
 - **F5 Hover, focus and disabled** never hide a button's text: a primary button stays the accent
   colour when hovered (slightly darker), focus shows a 2px accent outline, disabled is 50% opacity.
 
@@ -123,7 +132,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 - **I2 Invite link.** S: "Works once and expires in 7 days", the link (read-only), its QR code.
   A: Share… (where the platform shares) and Copy.
 - **I3 Invited.** Opening an invite: the inviter's sigil and "What do you want to call them?". A:
-  Add contact (primary) → the contact and 1:1 appear, toast "Contact added."; or, when the
+  Add contact (primary) → the contact and 1:1 appear, notice "Contact added."; or, when the
   inviter has no hub but this identity has one → I4. When neither has a hub: only the sentence
   "The person who invited you doesn't have a hub, and neither do you…" and Hubs (primary) → HB1.
 - **I4 Send this reply back.** S: why, the reply link and QR code. A: Share…/Copy. When the
@@ -137,7 +146,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 - **K3 Paste a link.** A: Open: a saymore link is processed (and K1 closes too); anything else →
   "That doesn't look like a saymore link."
 - **PA1 Add this hub?** S: the hub's address and port. A: Add hub → it joins the identity (one
-  device suffices, D44); toast "Hub added…".
+  device suffices, D44); notice "Your hub has been paired with your identity."
 
 ### 3.4 Options
 
@@ -177,7 +186,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   channels, it goes through a hub. Frames are always end-to-end encrypted (D46); a browser that
   can't encrypt frames refuses: "This browser can't encrypt calls, so saymore doesn't make calls in
   it…".
-- **CA2 Incoming.** Banner (F2): "<name> is calling" in a 1:1, "<name> is calling in <channel>" in
+- **CA2 Incoming.** A notice (F2): "<name> is calling" in a 1:1, "<name> is calling in <channel>" in
   a channel; Join (opens C1 and joins) / Dismiss.
 - **CA3 In a call.** Full screen: remote videos, own video small at the bottom right; bar: "N in
   call · direct" or "· via hub", "· encrypted"; Hang up (danger).
@@ -208,9 +217,9 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   addition, kept while it works.
 - **R5 One device may** link a new device, add or remove a hub (D44); other key changes wait for
   the other devices' approval ("Waiting for approval on your other device…").
-- **R6 Suspension** takes effect at once; the suspended device shows the suspended banner with
+- **R6 Suspension** takes effect at once; the suspended device shows the suspended notice with
   Contest; after 7 days without a contest it is removed and wipes itself when it next connects
-  (W4). A contest puts the identity in dispute: the dispute banner and RS1.
+  (W4). A contest puts the identity in dispute: the dispute notice and RS1.
 - **R7 Updates (D19):** each release changes the service worker; a verified new version waits
   until Update (F3); a tampered release never installs.
 - **R8 Encryption (D41, D46):** hubs only ever receive sealed content, sealed call frames and

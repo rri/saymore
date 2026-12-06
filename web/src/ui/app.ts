@@ -15,7 +15,7 @@ import * as A from '../domain/api.ts';
 import { app, subscribe } from '../domain/state.ts';
 import { cameraAttached } from '../media/camera.ts';
 import { actionStarting, mount, rerender, slot } from './dom.ts';
-import { frame, toasts, ui } from './frame.ts';
+import { frame, notices, ui } from './frame.ts';
 import { syncBack, watchBack } from './history.ts';
 import { type Screen, onChange, onEnter, onLeave, pop, push, stack, top } from './nav.ts';
 import { type Action, type Ctx, guarded } from './parts.ts';
@@ -83,8 +83,8 @@ function view(): { html: string; key: string } {
   const pre = startView(afterUnlock);
   preKey = pre?.key ?? '';
   depth = pre ? startDepth(pre.key) : stack.length - 1;
-  const html = pre ? pre.html : `<div class="app">${screen(top())}</div>${app.call ? callView() : ''}`;
-  return { html: html + toasts(), key: pre ? pre.key : `${stack.length}:${top().t}` };
+  const html = pre ? pre.html : `<div class="app">${screen(top())}</div>${app.call ? callView(notices()) : ''}`;
+  return { html, key: pre ? pre.key : `${stack.length}:${top().t}` };
 }
 
 function after(): void {
@@ -121,6 +121,14 @@ const actions: Record<string, Action> = {
     if (next && next !== s) push(next);
   },
   update: () => ui.updateReady?.(),
+  // A notice's button: it closes the notice, then takes its step (if it has one).
+  notice: ({ d }) => {
+    const n = app.notices.find((x) => x.id === Number(d.id));
+    const a = n?.actions[Number(d.i)];
+    if (!n || !a) return;
+    A.dismissNotice(n.id);
+    if (a.run) return guarded(async () => a.run!());
+  },
   ...startActions(afterUnlock),
   ...convActions,
   ...linkActions,

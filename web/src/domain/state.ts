@@ -120,7 +120,7 @@ export const app = {
   issued: [] as Issued[],
   proposals: new Map<string, { op: Op; token: string }>(),
   hubAdmin: new Map<string, Record<string, string>>(),
-  notices: [] as { id: number; text: string; kind: 'info' | 'error' }[],
+  notices: [] as Notice[],
   call: null as null | {
     conv: string;
     hub: string;
@@ -178,14 +178,48 @@ export async function emit(name: string, ...args: unknown[]): Promise<void> {
   }
 }
 
+// ---- notices (UX F4) ------------------------------------------------------------------------
+// One kind of notice, shown at the top of the screen under the bar: a result ("Saved.") leaves
+// after 6 s; an error stays until dismissed; a question stays until answered. The same card shows
+// the states that need the user (a call, an approval, a suspension, an update): ui/frame.
+
+export interface NoticeAction {
+  label: string;
+  run?: () => unknown;
+  kind?: 'primary' | 'danger';
+}
+export interface Notice {
+  id: number;
+  text: string;
+  kind: 'info' | 'error';
+  /// Buttons; none for a result, Dismiss for an error, the answers for a question.
+  actions: NoticeAction[];
+  transient: boolean;
+}
+
 let noticeId = 0;
+const NOTICE_MS = 6000;
 
 export function notify(text: string, kind: 'info' | 'error' = 'info'): void {
+  // The same notice twice (a retry failing again) shows once.
+  app.notices = app.notices.filter((n) => n.text !== text);
   const id = ++noticeId;
-  app.notices.push({ id, text, kind });
+  const transient = kind === 'info';
+  app.notices.push({ id, text, kind, actions: transient ? [] : [{ label: 'Dismiss' }], transient });
   changed();
-  setTimeout(() => {
-    app.notices = app.notices.filter((n) => n.id !== id);
-    changed();
-  }, 6000);
+  if (transient) setTimeout(() => dismissNotice(id), NOTICE_MS);
+}
+
+/// A question before a consequential step: `text` says what happens; `yes` names the step (its
+/// button), `run` takes it. Cancel leaves everything as it was.
+export function ask(text: string, yes: string, run: () => unknown, kind: 'primary' | 'danger' = 'primary'): void {
+  app.notices = app.notices.filter((n) => n.text !== text);
+  app.notices.push({ id: ++noticeId, text, kind: 'info', actions: [{ label: yes, run, kind }, { label: 'Cancel' }], transient: false });
+  changed();
+}
+
+export function dismissNotice(id: number): void {
+  const before = app.notices.length;
+  app.notices = app.notices.filter((n) => n.id !== id);
+  if (app.notices.length !== before) changed();
 }

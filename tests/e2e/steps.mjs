@@ -65,3 +65,9 @@ export async function settings(page, sub) {
   await page.click('[data-go=settings]');
   await page.click(`[data-go=${sub}]`);
 }
+
+/// Answers a notice (F4) by its button: "Suspend", "Delete", "Cancel", "Dismiss"… `about`: text
+/// of the notice, where several are showing; the newest otherwise.
+export async function answer(page, label, about = '') {
+  await page.locator('.notice', { hasText: about }).locator('button[data-action=notice]', { hasText: new RegExp(`^${label}$`) }).last().click();
+}

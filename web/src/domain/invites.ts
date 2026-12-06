@@ -96,7 +96,7 @@ export { parseLink } from './rules.ts';
 export function inspectInvite(data: Bytes): Invite {
   checkInvite(data);
   const inv = decodeInvite(data);
-  if (inv.expiry < Date.now()) throw new Error('This invite has expired — ask for a new one.');
+  if (inv.expiry < Date.now()) throw new Error('This invite has expired. Ask for a new one.');
   return inv;
 }
 
@@ -176,7 +176,7 @@ async function pairNow(inv: Invite): Promise<void> {
   const f = await p;
   if (f.t === F.PROPOSAL) {
     for (const h of ownHubs()) h.send({ t: F.PROPOSE, vals: [f.vals[0] as Bytes] });
-    notify('The hub is waiting for your other devices to approve it.');
+    notify('Waiting for your other devices to approve the hub.');
     return;
   }
   await setPoolLog(myPool(), f.vals[0] as Bytes);
@@ -186,7 +186,7 @@ async function pairNow(inv: Invite): Promise<void> {
   c.member = true;
   await emit('hub-open', c);
   connectHubs();
-  notify('Hub added. Your contacts can now reach you through it.');
+  notify('Your hub has been paired with your identity.');
 }
 
 handle(F.REDEEMED, async (_c, f, consumed) => {

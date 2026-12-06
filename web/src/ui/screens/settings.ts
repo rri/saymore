@@ -182,10 +182,7 @@ export const settingsActions: Record<string, Action> = {
     }),
   'link-device': () => (A.myState()?.recovery ? push({ t: 'sync', mode: 'link' }) : push({ t: 'recovery', code: newRecoveryCode(), replacing: false, next: 'link' })),
   sync: () => push({ t: 'sync', mode: 'sync' }),
-  suspend: ({ d }) => {
-    if (!confirm(`Suspend this device? ${SUSPEND_NOTE.replace('When you suspend a lost or stolen device, it', 'It')}`)) return;
-    return guarded(() => A.suspendKey(unhex(d.key!)));
-  },
+  suspend: ({ d }) => A.ask(`Suspend this device? ${SUSPEND_NOTE.replace('When you suspend a lost or stolen device, it', 'It')}`, 'Suspend', () => A.suspendKey(unhex(d.key!)), 'danger'),
   contest: () => guarded(() => A.contestSuspension()),
   resolve: ({ s }) =>
     guarded(async () => {
@@ -201,15 +198,11 @@ export const settingsActions: Record<string, Action> = {
     A.hubAdmin(d.key!, { retention_days: val(`ret-${d.key}`) });
     A.notify('Saved.');
   },
-  'hub-remove': ({ d }) => {
-    if (!confirm('Remove this hub from your identity? Conversations it carried continue only through other hubs.')) return;
-    return guarded(() => A.removeHub(unhex(d.key!)));
-  },
+  'hub-remove': ({ d }) => A.ask('Remove this hub from your identity? Conversations it carried continue only through your other hubs.', 'Remove', () => A.removeHub(unhex(d.key!)), 'danger'),
   'sign-out': () => {
     const others = (A.myState()?.keys ?? []).filter((k) => k.role === A.Role.Device && !A.eq(k.key, A.myPub()) && !A.isSuspended(A.myState()!, k.key)).length;
     const warn = others ? 'This device is removed from your identity and everything on it is erased. Your other devices, contacts and conversations stay. To use saymore here again, link it from another device.' : 'This is your only device: signing out ends your identity. Your contacts and conversations are erased with it and can’t be recovered.';
-    if (!confirm(`Sign out? ${warn}`)) return;
-    return guarded(() => A.signOut());
+    A.ask(`Sign out? ${warn}`, 'Sign out', () => A.signOut(), 'danger');
   },
   'use-hub': ({ el, d }) => guarded(() => A.setHubUse(d.key!, (el as HTMLInputElement).checked)),
 };

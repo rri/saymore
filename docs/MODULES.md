@@ -95,7 +95,7 @@ cycles at load time.
 | `ui/dom` | Rendering without losing input, focus, scroll or the pressed element; kept elements | e2e `spec` (P8), visual | P8 |
 | `ui/nav` | The screen stack | `domain.test.mjs` | P4 |
 | `ui/history` | The system Back and Forward (browser, Android, iOS swipes): Back presses the screen's Back, Forward reopens what it left | e2e `back` | P4 |
-| `ui/frame` | Bar, banners, notices, icons, brand | e2e `spec`, visual | F1–F5, CA2 |
+| `ui/frame` | Bar, notices (results, errors, questions, states), icons, brand | e2e `spec`, visual | F1–F5, CA2 |
 | `ui/parts` | Hash rows, QR, share, guarded actions | visual | C3, P10 |
 | `ui/screens/start` | Opening, storage, reset, iOS gate, welcome, setup, join, lock | e2e, visual | W1–W5, J1, L1 |
 | `ui/screens/convs` | List, conversation, details, new channel, call screen | e2e, visual | H1, C1–C4, N1, CA3 |

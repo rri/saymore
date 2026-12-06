@@ -65,7 +65,7 @@ test('a contact shares a hub; two people without hubs talk through it', async ()
   await expect(alice.locator('.hub')).toContainText('not used', { timeout: 30_000 });
   await alice.check('[data-action=use-hub]');
   await expect(alice.locator('.hub')).toContainText('in use', { timeout: 60_000 });
-  await expect(alice.locator('.toast.error')).toHaveCount(0);
+  await expect(alice.locator('.notice.alert')).toHaveCount(0);
 
   // Alice now invites Carol, who has no hub: the invite carries Bob's hub.
   const carolLink = await invite(alice, 'Carol');

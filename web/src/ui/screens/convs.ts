@@ -160,10 +160,11 @@ export function newChannel(): string {
   });
 }
 
-export function callView(): string {
+/// The call, full screen; `top` (the notices) shows over it.
+export function callView(top = ''): string {
   const call = app.call!;
   const vids = [...call.remote.keys()].map((id) => `<video autoplay playsinline data-stream="${id}"></video>`).join('');
-  return `<div class="call"><div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="hint">Waiting for others to join…</p>'}</div>
+  return `<div class="call">${top}<div class="videos"><video autoplay playsinline muted data-stream="local" class="self"></video>${vids || '<p class="hint">Waiting for others to join…</p>'}</div>
     <div class="call-bar"><span>${call.participants.length} in call · ${call.direct ? 'direct' : 'via hub'} · <span class="lock">encrypted</span></span><button type="button" class="danger" data-action="hangup">Hang up</button></div></div>`;
 }
 
@@ -205,12 +206,16 @@ export const convActions: Record<string, Action> = {
     const c = s.t === 'info' ? app.convs.get(s.conv) : undefined;
     if (!c?.peer) return;
     const name = A.convTitle(c);
-    if (!confirm(`Delete ${name}? Your conversation with them and its attachments are erased on all your devices, and they can’t reach you unless you exchange a new invite. Channels you share stay.`)) return;
-    return guarded(async () => {
-      await A.deleteContact(c.peer!);
-      reset();
-      A.notify(`${name} was deleted.`);
-    });
+    A.ask(
+      `Delete ${name}? Your conversation with them and its attachments are erased on all your devices, and they can’t reach you unless you exchange a new invite. Channels you share stay.`,
+      'Delete',
+      async () => {
+        await A.deleteContact(c.peer!);
+        reset();
+        A.notify(`${name} was deleted.`);
+      },
+      'danger',
+    );
   },
   'toggle-rr': ({ el, s }) => (s.t === 'info' ? A.setReadReceipts(s.conv, (el as HTMLInputElement).checked) : undefined),
   'share-hub': ({ el, s }) => {
@@ -220,11 +225,15 @@ export const convActions: Record<string, Action> = {
   // C4: once left, the channel is gone from the list (and every own device).
   leave: ({ s }) => {
     if (s.t !== 'info') return;
-    if (!confirm('Leave this channel? It disappears from your list, and you can’t come back.')) return;
-    return guarded(async () => {
-      await A.leaveChannel(s.conv);
-      reset();
-    });
+    A.ask(
+      'Leave this channel? It disappears from your list, and you can’t come back.',
+      'Leave',
+      async () => {
+        await A.leaveChannel(s.conv);
+        reset();
+      },
+      'danger',
+    );
   },
   private: ({ d, s }) =>
     guarded(async () => {
@@ -244,7 +253,7 @@ export const convActions: Record<string, Action> = {
   'make-channel': ({ s }) =>
     guarded(async () => {
       const members = [...document.querySelectorAll<HTMLInputElement>('input[name=member]:checked')].map((x) => x.value);
-      if (members.length < MIN_CHANNEL_CONTACTS) throw new Error('Pick at least one contact.');
+      if (members.length < MIN_CHANNEL_CONTACTS) throw new Error('Choose at least one contact.');
       try {
         swap(s, { t: 'conv', id: await A.createChannel(members, val('chname')) });
       } catch (err) {

@@ -209,7 +209,7 @@ Modules don't import each other in cycles at load time. They meet in two places 
 **Layer 2, interface.** `ui/app` decides which screen to show and handles actions (elements
 with `data-action` and `data-go`). Screens (`ui/screens/*`) are functions from state to HTML,
 and `ui/dom` renders them without losing input, focus, scroll position or the element being
-pressed. `ui/frame` draws the bar, banners, notices, icons and brand. The interface calls the
+pressed. `ui/frame` draws the bar, the notices (one card style for results, errors, questions and the states that need the user), icons and brand. The interface calls the
 domain only through `domain/api`, and re-renders when `domain/state` reports a change.
 
 **The service worker** (`sw.ts`) installs a release only if the release manifest's Ed25519

@@ -9,7 +9,7 @@ import { test, expect, chromium } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serveDist, startHub, tempDir } from './harness.mjs';
-import { accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
+import { answer, accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
 
 const SIDE = 360;
 let site, hub, dir, browsers = [];
@@ -150,9 +150,9 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await settings(alice, 'devices');
   await expect(alice.locator('.bullets li')).toHaveCount(2);
   await expect(alice.locator('.bullets li', { hasText: 'this device' })).toContainText('Chrome on Linux');
-  alice.once('dialog', (d) => d.accept());
   await alice.locator('[data-action=suspend]').click();
-  await expect(alice2.locator('.banner.danger')).toContainText('suspended', { timeout: 60_000 });
+  await answer(alice, 'Suspend');
+  await expect(alice2.locator('.notice.alert')).toContainText('suspended', { timeout: 60_000 });
   // The suspension gave Alice's identity a new box key (D41): what she sends next is sealed
   // under a key the suspended device never got, and Bob still reads it.
   await openConv(alice, 'Bob');

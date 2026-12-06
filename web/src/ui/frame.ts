@@ -4,10 +4,11 @@
 // Spec:
 // - `frame(parts)`: bar (Back unless at the bottom or a one-off screen, title or custom head,
 //   tool icons), banners, the body, the footer of actions.
-// - Banners in order (F2): joining, suspended (Contest), dispute (Settle), proposals (Approve /
+// - States shown as notices, in order (F2): joining, suspended (Contest), dispute (Settle), proposals (Approve /
 //   Ignore), the update offer (F3, on every screen), incoming calls (CA2: "<name> is calling",
 //   plus "in <channel>" for channels; Join / Dismiss).
-// - Notices (F4): a live region of toasts.
+// - Notices (F4): one card style in one place under the bar: results (6 s), errors (a red mark,
+//   until dismissed), questions (until answered), and the states above.
 // - Icons are inline SVG at one size; brand marks are inline (no extra requests).
 // Tests: tests/e2e/spec.spec.mjs, tests/visual/states.spec.mjs.
 
@@ -58,7 +59,7 @@ export function frame(p: Parts): string {
   const back = p.back === undefined ? (stack.length > 1 ? 'data-action="back"' : '') : p.back || '';
   return `<div class="screen">
     <header class="bar">${back ? `<button type="button" class="icon back" ${back} aria-label="Back">${ICONS.back}</button>` : ''}<div class="bar-title">${p.head ?? `<h1>${esc(p.title)}</h1>`}</div>${p.tools ?? ''}</header>
-    ${banners()}
+    ${app.call ? '' : notices()}
     <main class="body ${p.bottom ? 'to-end' : ''}" id="body">${p.body}</main>
     ${p.footer ? `<footer class="actions">${p.footer}</footer>` : ''}
   </div>`;
@@ -69,28 +70,43 @@ export const single = (p: Parts): string => `<div class="app">${frame({ back: fa
 
 export const ui = { updateReady: null as null | (() => void), updateInfo: '' };
 
-/// F3: offered on every screen, including welcome and lock.
-export const updateBanner = (): string =>
-  ui.updateReady ? `<div class="banner"><span class="banner-text">A new version of saymore is ready (${esc(ui.updateInfo)}).</span>${btn('Update', 'update')}</div>` : '';
+const ALERT = '<svg class="notice-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M12 7v6.5M12 16.8v.2" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>';
 
-export function banners(): string {
-  if (!app.identity?.pool || A.isLocked()) return updateBanner();
-  let out = '';
-  const status = A.ownStatus();
-  if (status === 'joining') out += '<div class="banner"><span class="banner-text">Waiting for your other device to approve this one…</span></div>';
-  if (status === 'suspended') out += `<div class="banner danger"><span class="banner-text">One of your devices suspended this device. If that wasn’t you, contest it within 7 days.</span>${btn('Contest', 'contest')}</div>`;
-  const st = A.myState();
-  if (st?.suspensions.some((s) => s.contested)) out += `<div class="banner danger"><span class="banner-text">Your devices disagree about a suspension. Settle it with your recovery code.</span>${btn('Settle', 'go', 'data-go="resolve"')}</div>`;
-  for (const [h, p] of app.proposals) out += `<div class="banner"><span class="banner-text">${esc(A.describeOp(p.op))}?</span>${btn('Approve', 'approve', `data-h="${h}"`)}${btn('Ignore', 'reject', `data-h="${h}"`)}</div>`;
-  out += updateBanner();
-  for (const [conv, c] of app.incomingCalls) {
-    const cv = app.convs.get(conv);
-    if (!cv) continue;
-    const where = cv.kind === 2 ? ` in “${esc(A.convTitle(cv))}”` : '';
-    out += `<div class="banner ok"><span class="banner-text">${esc(A.memberName(c.from))} is calling${where}.</span>${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`)}${btn('Dismiss', 'dismiss-call', `data-conv="${conv}"`)}</div>`;
-  }
-  return out;
+/// A notice card (F4): its words, then its buttons. `mark`: alert (a red mark: something failed
+/// or needs the user urgently), ring (green: a call), or none. `text` is markup, already escaped.
+function card(text: string, buttons: string, mark: '' | 'alert' | 'ring' = '', attrs = ''): string {
+  const role = mark === 'alert' ? ' role="alert"' : '';
+  return `<div class="notice ${mark}"${role} ${attrs}><p class="notice-text">${mark === 'alert' ? ALERT : ''}<span>${text}</span></p>${buttons ? `<div class="notice-actions">${buttons}</div>` : ''}</div>`;
 }
 
-export const toasts = (): string =>
-  `<div class="toasts" role="status" aria-live="polite">${app.notices.map((n) => `<div class="toast ${n.kind}">${esc(n.text)}</div>`).join('')}</div>`;
+/// F3: offered on every screen, including welcome and lock.
+const updateNotice = (): string => (ui.updateReady ? card(`A new version of saymore is ready (${esc(ui.updateInfo)}).`, btn('Update', 'update', '', 'primary')) : '');
+
+/// Every notice, in one place under the bar (F2, F4): the states that need the user, then the
+/// notices of what just happened.
+export function notices(): string {
+  let out = '';
+  if (app.identity?.pool && !A.isLocked()) {
+    const status = A.ownStatus();
+    if (status === 'joining') out += card('Waiting for your other device to approve this one…', '');
+    if (status === 'suspended') out += card('One of your devices suspended this device. If that wasn’t you, contest it within 7 days.', btn('Contest', 'contest', '', 'primary'), 'alert');
+    const st = A.myState();
+    if (st?.suspensions.some((s) => s.contested)) out += card('Your devices disagree about a suspension. Settle it with your recovery code.', btn('Settle', 'go', 'data-go="resolve"', 'primary'), 'alert');
+    for (const [h, p] of app.proposals) out += card(`${esc(A.describeOp(p.op))}?`, `${btn('Approve', 'approve', `data-h="${h}"`, 'primary')}${btn('Ignore', 'reject', `data-h="${h}"`)}`);
+    for (const [conv, c] of app.incomingCalls) {
+      const cv = app.convs.get(conv);
+      if (!cv) continue;
+      const where = cv.kind === 2 ? ` in “${esc(A.convTitle(cv))}”` : '';
+      out += card(`${esc(A.memberName(c.from))} is calling${where}.`, `${btn('Join', 'join-call', `data-conv="${conv}" data-video="${c.video === false ? '0' : '1'}"`, 'primary')}${btn('Dismiss', 'dismiss-call', `data-conv="${conv}"`)}`, 'ring');
+    }
+  }
+  out += updateNotice();
+  for (const n of app.notices) {
+    const buttons = n.actions.map((a, i) => btn(a.label, 'notice', `data-id="${n.id}" data-i="${i}"`, a.kind ?? '')).join('');
+    // A question leads with it: "Sign out?" in bold, then what follows from it.
+    const q = n.actions.length > 1 ? /^([^?]{1,80}\?)(\s[\s\S]*)?$/.exec(n.text) : null;
+    const text = q ? `<strong>${esc(q[1])}</strong>${esc(q[2] ?? '')}` : esc(n.text);
+    out += card(text, buttons, n.kind === 'error' ? 'alert' : '', n.transient ? 'data-transient' : '');
+  }
+  return `<div class="notices" role="status" aria-live="polite">${out}</div>`;
+}

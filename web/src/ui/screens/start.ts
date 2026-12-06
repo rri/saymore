@@ -6,7 +6,7 @@
 import * as A from '../../domain/api.ts';
 import { app } from '../../domain/state.ts';
 import { btn, esc, slot, val } from '../dom.ts';
-import { ICON, LOADER, WORDMARK, single, updateBanner } from '../frame.ts';
+import { ICON, LOADER, WORDMARK, notices, single } from '../frame.ts';
 import type { Action } from '../parts.ts';
 import { guarded } from '../parts.ts';
 import { startSync, stopSync, syncActive, syncElement, syncJoining, syncTitle } from './sync.ts';
@@ -81,7 +81,7 @@ function iosGate(): string {
   });
 }
 
-const welcome = (): string => `<div class="app"><div class="screen welcome">${updateBanner()}
+const welcome = (): string => `<div class="app"><div class="screen welcome">${notices()}
   <main class="body"><div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
   <p class="tagline">/ stay connected with family and friends /</p>
   ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}</main>

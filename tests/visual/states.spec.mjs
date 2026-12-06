@@ -214,7 +214,7 @@ test('every screen, in one walk', async () => {
   await home(alice);
   await openConv(alice, 'Bob');
   await alice.click('[data-action=call][data-video="1"]');
-  await expect(bob.locator('.banner.ok')).toBeVisible();
+  await expect(bob.locator('.notice.ring')).toBeVisible();
   await shot(bob, '31-incoming-call');
   await bob.click('[data-action=join-call]');
   await expect(alice.locator('.call-bar')).toBeVisible();
@@ -253,13 +253,19 @@ test('every screen, in one walk', async () => {
   const iphone = await newUser('iphone', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
   await iphone.goto(site.url);
   await shot(iphone, '37-ios-gate');
-  // A toast.
+  // Notices (F4): an error, then a question.
   await home(bob);
   await bob.click('[data-go=camera]');
   await bob.click('[data-go=paste]');
   await bob.fill('#pasted', 'not a link');
   await bob.click('[data-action=use-pasted]');
-  await shot(bob, '38-toast-error');
+  await shot(bob, '38-notice-error');
+  await bob.locator('.notice button[data-action=notice]', { hasText: 'Dismiss' }).click();
+  await home(bob);
+  await bob.click('[data-go=settings]');
+  await bob.click('[data-action=sign-out]');
+  await shot(bob, '39-notice-question');
+  await bob.locator('.notice button[data-action=notice]', { hasText: 'Cancel' }).click();
 
   console.log(`\n${faults.length} layout faults:\n${faults.join('\n')}`);
   expect(faults, faults.join('\n')).toEqual([]);

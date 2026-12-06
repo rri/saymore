@@ -3,7 +3,7 @@
 // docs/THREAT_MODEL.md. One hub; Alice owns it, Bob and Carol use hers.
 import { test, expect, chromium } from '@playwright/test';
 import { serveDist, startHub } from './harness.mjs';
-import { accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
+import { answer, accept, createIdentity, home, invite, openConv, paste, sendText, settings } from './steps.mjs';
 
 const MEDIA = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
 let site, hub, browsers = [];
@@ -155,11 +155,12 @@ test('conformance with the UX spec and threat model', async () => {
   await rule('CA2, CA3: a 1:1 call banner names the caller only; the call says it is encrypted', async () => {
     await openConv(alice, 'Bob');
     await alice.click('[data-action=call][data-video="0"]');
-    const banner = bob.locator('.banner.ok');
+    const banner = bob.locator('.notice.ring');
     await expect(banner).toContainText('Alice is calling');
     await expect(banner).not.toContainText('calling in');
     const join = banner.locator('[data-action=join-call]');
-    expect(await join.evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    // Measured once rendering settles (a notice is redrawn as calls and presence change).
+    await expect.poll(() => join.evaluate((e) => e.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
     await join.click();
     await expect(alice.locator('.call-bar')).toContainText('encrypted');
     await alice.click('[data-action=hangup]');
@@ -169,18 +170,40 @@ test('conformance with the UX spec and threat model', async () => {
   await rule('CA1: a browser that can’t encrypt frames doesn’t call', async () => {
     await openConv(carol, 'Alice');
     await carol.click('[data-action=call][data-video="0"]');
-    await expect(carol.locator('.toast.error', { hasText: 'can’t encrypt calls' })).toBeVisible();
+    await expect(carol.locator('.notice.alert', { hasText: 'can’t encrypt calls' })).toBeVisible();
     await expect(carol.locator('.call')).toHaveCount(0);
+  });
+
+  await rule('F4: every notice is one card under the bar; an error stays until dismissed; a question until answered', async () => {
+    await paste(carol, 'not a link');
+    const err = carol.locator('.notice.alert', { hasText: 'doesn’t look like a saymore link' });
+    await expect(err).toBeVisible();
+    // Under the bar, above the screen's body; with its red mark.
+    expect(await err.evaluate((e) => e.closest('.screen')?.querySelector('.bar')?.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
+    await expect(err.locator('.notice-icon')).toBeVisible();
+    await carol.waitForTimeout(6500);
+    await expect(err).toBeVisible();
+    await answer(carol, 'Dismiss', 'doesn’t look like a saymore link');
+    await expect(err).toHaveCount(0);
+    // A question: Cancel leaves everything as it was.
+    await home(carol);
+    await carol.click('[data-go=settings]');
+    await carol.click('[data-action=sign-out]');
+    await expect(carol.locator('.notice', { hasText: 'Sign out?' })).toBeVisible();
+    await answer(carol, 'Cancel', 'Sign out?');
+    await expect(carol.locator('.notice', { hasText: 'Sign out?' })).toHaveCount(0);
+    await expect(carol.locator('h1')).toHaveText('Options');
+    await home(carol);
   });
 
   await rule('K3, RC1: wrong input gets a clear message', async () => {
     await paste(carol, 'not a link');
-    await expect(carol.locator('.toast.error', { hasText: 'doesn’t look like a saymore link' })).toBeVisible();
+    await expect(carol.locator('.notice.alert', { hasText: 'doesn’t look like a saymore link' })).toBeVisible();
     await settings(carol, 'security');
     await carol.click('[data-action=recovery]');
     await carol.fill('#rconfirm', 'AAAA');
     await carol.click('[data-action=confirm-recovery]');
-    await expect(carol.locator('.toast.error', { hasText: 'doesn’t match' })).toBeVisible();
+    await expect(carol.locator('.notice.alert', { hasText: 'doesn’t match' })).toBeVisible();
     await home(carol);
   });
 
@@ -226,8 +249,8 @@ test('conformance with the UX spec and threat model', async () => {
     await home(bob);
     await bob.locator('.conv-item', { hasText: 'Us two' }).click();
     await bob.click('[data-go=info]');
-    bob.once('dialog', (d) => d.accept());
     await bob.click('[data-action=leave]');
+    await answer(bob, 'Leave');
     await expect(bob.locator('.home-brand')).toBeVisible();
     await expect(bob.locator('.conv-item', { hasText: 'Us two' })).toHaveCount(0);
   });
@@ -236,8 +259,8 @@ test('conformance with the UX spec and threat model', async () => {
     await openConv(carol, 'Alice');
     await carol.click('[data-go=info]');
     await expect(carol.locator('[data-action=delete-contact]')).toBeVisible();
-    carol.once('dialog', (d) => d.accept());
     await carol.click('[data-action=delete-contact]');
+    await answer(carol, 'Delete');
     await expect(carol.locator('.home-brand')).toBeVisible();
     await expect(carol.locator('.conv-item', { hasText: 'Alice' })).toHaveCount(0);
   });
@@ -247,8 +270,8 @@ test('conformance with the UX spec and threat model', async () => {
     await carol.click('[data-go=settings]');
     await expect(carol.locator('h1')).toHaveText('Options');
     await expect(carol.locator('.list > :last-child')).toContainText('Sign out');
-    carol.once('dialog', (d) => d.accept());
     await carol.click('[data-action=sign-out]');
+    await answer(carol, 'Sign out');
     await expect(carol.locator('[data-step=create]')).toBeVisible();
   });
 
