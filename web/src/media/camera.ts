@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Module media/camera — the camera screen's viewfinder, opened from the camera button beside Settings. It reads any saymore code it
+// Module media/camera — the camera screen's viewfinder, opened from the camera button beside Options. It reads any saymore code it
 // sees (an invite, a reply, a hub pairing code, or another device's animated sync code) and
 // takes photos to send into a conversation.
 //
@@ -10,7 +10,7 @@ import { decodeQr } from '../core/wasm.ts';
 import { parseLink } from '../domain/invites.ts';
 
 export interface CameraHandlers {
-  /// A static code carrying an saymore link.
+  /// A static code carrying a saymore link.
   link(link: NonNullable<ReturnType<typeof parseLink>>): void;
   /// A frame of another device's animated sync code.
   syncCode(): void;
@@ -26,7 +26,7 @@ export function cameraElement(): HTMLElement {
   if (!root) {
     root = document.createElement('div');
     root.className = 'camera';
-    root.innerHTML = '<div class="viewfinder"><video playsinline muted aria-label="Camera"></video><div class="aim"></div></div><p class="say">Point the camera at an saymore code, or take a photo.</p><p class="error" hidden></p>';
+    root.innerHTML = '<div class="viewfinder"><video playsinline muted aria-label="Camera"></video><div class="aim"></div></div><p class="say">Point the camera at a saymore code, or take a photo.</p><p class="error" hidden></p>';
   }
   return root;
 }

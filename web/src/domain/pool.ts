@@ -115,7 +115,7 @@ export async function submitOp(op: Op): Promise<void> {
   } else {
     for (const c of ownHubs()) c.send({ t: F.PROPOSE, vals: [encodeOp(op)] });
     keepOutgoing(op);
-    notify(ownHubs().length ? 'Waiting for approval on your other device.' : 'Waiting for approval on your other device. To send it there, use Sync with another device (Settings → Devices).');
+    notify(ownHubs().length ? 'Waiting for approval on your other device.' : 'Waiting for approval on your other device. To send it there, use Sync with another device (Options → Devices).');
   }
 }
 

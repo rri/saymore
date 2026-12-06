@@ -40,6 +40,8 @@ matters), **O** open (tracked in PLAN §16).
 3. Device ↔ device: camera codes (signed payloads) and direct WebRTC (D32); calls (D2).
 4. Browser ↔ saymore.fyi: HTTPS; service worker verifying a signed release manifest (D19).
 5. Hub host ↔ internet: one UDP port, hardened systemd unit; saymore.fyi's probe at setup (D39).
+6. CI ↔ the site's server: a short-lived Tailscale node (`tag:ci`, SSH to the server only) using a
+   deploy key that can run nothing but `saymore-deploy` (deploy/site/README.md).
 
 ## 4. Threats and mitigations
 
@@ -52,7 +54,7 @@ matters), **O** open (tracked in PLAN §16).
 | T3 | A hub changes call signalling (swaps the DTLS fingerprint of a "direct" call) to intercept it (AC2) | M | Call signals sealed and authenticated under the conversation key, bound to sender and recipient devices | e2e flow (direct call through sealed signals) |
 | T4 | A hub replays sealed call frames (AC2) | M | Per-sender replay window on frame counters | unit `callcrypt` (replay) |
 | T5 | A suspended or stolen device reads what's sent afterwards (AC5) | M | Hubs stop serving it at once; the identity takes a new pool box key it never gets; channels re-key at the next message | e2e fetch (message after suspension) |
-| T6 | A former channel member reads later messages (AC3) | M | The next sender makes a new channel key without them | unit `keyring` (stale key) |
+| T6 | A former channel member reads later messages (AC3) | M | The next sender makes a new channel key without them | unit `domain` (T6) |
 | T7 | Whoever films a fetch code reads the identity's conversations (AC6) | A | The code is shown only during a sync the user started; documented | — |
 | T8 | Forward secrecy: a leaked pool box key opens that identity's stored 1:1 history | A | Box key changes on suspension; no ratchet (D41) | — |
 | T9 | Plaintext at rest on devices (AC5) | A | The device's own protection; the device lock protects the signing key only | — |
@@ -76,7 +78,7 @@ matters), **O** open (tracked in PLAN §16).
 |---|---|---|---|---|
 | T18 | Man in the middle of a device–hub session (AC1) | M | DTLS with fingerprints from the signed ticket; attestation binds both fingerprints to keys | core `attestation_binds_fingerprints` |
 | T19 | A stranger floods a hub with sessions or frames (AC4) | M | Session cap; per-address rate limit on new sessions; per-session frame rate limit | hub `limits` tests |
-| T20 | Someone using a shared hub fills its disk (AC3) | M | Per-pool storage quota for shared pools; attachment size cap | hub `quota` tests |
+| T20 | Someone using a shared hub fills its disk (AC3) | M | Per-pool storage quota for shared pools (`guest_quota_mb`); attachment size cap | none yet (review item) |
 | T21 | Oversized or endless pool logs | M | Log length and frame size caps | core/hub tests |
 | T22 | A hub serves conversations to non-participants | M | Hub rule enforced on every frame; sessions of suspended keys dropped | e2e share/fetch |
 | T23 | A contact publishes a hub record that makes other hubs send packets elsewhere (reflection) | A | Couriers send one DTLS handshake per record change, at most every 10 minutes, for 7 days | — |
@@ -94,7 +96,8 @@ matters), **O** open (tracked in PLAN §16).
 | T30 | Links carrying secrets leak via the server or referrer (AC8) | M | Secrets in the URL fragment, cleared on load; `no-referrer` | e2e spec (fragment cleared) |
 | T31 | A page in another origin frames or drives saymore | M | `frame-ancestors 'none'`, COOP same-origin | deploy/site/Caddyfile |
 | T32 | A stale app version stays in use | M | The service worker changes with every release; the update offer on every screen | e2e sw |
-| T33 | Supply chain (npm, crates) | M | No runtime npm dependencies; dev tools pinned; `cargo audit` in CI | CI |
+| T33 | Supply chain (npm, crates) | M | No runtime npm dependencies; dev tools and CI actions pinned; `cargo audit` and `npm audit` in CI | CI |
+| T37 | Whoever controls the GitHub repository, its CI or its secrets deploys site files (AC7) | A | Deploys only from `main` after every check, in a protected environment; the deploy key runs only `saymore-deploy`, which checks the tarball's checksum; devices still install only releases whose manifest the release key signed (T26), which CI also holds (T28) | — |
 
 ### 4.5 Hub host and setup
 

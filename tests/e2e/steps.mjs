@@ -57,7 +57,7 @@ export async function sendText(page, text) {
   await page.press('#compose', 'Enter');
 }
 
-/// Opens a Settings sub-screen: profile, security, devices, prefs or hubs.
+/// Opens an Options sub-screen: profile, security, devices, prefs or hubs.
 export async function settings(page, sub) {
   await home(page);
   await page.click('[data-go=settings]');

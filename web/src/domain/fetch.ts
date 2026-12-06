@@ -120,7 +120,7 @@ function encodeBody(p: Payload): Bytes {
 
 function decodeBody(body: Bytes): Payload {
   const r = new Reader(body);
-  if (r.str() !== MAGIC) throw new Error('That isn’t an saymore code.');
+  if (r.str() !== MAGIC) throw new Error('That isn’t a saymore code.');
   const meta = JSON.parse(r.str()) as Meta;
   const log = r.bytes();
   const logs: Bytes[] = [];

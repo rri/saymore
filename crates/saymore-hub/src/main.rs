@@ -262,6 +262,7 @@ fn set(args: &[String]) -> Result<(), String> {
         "auto_update",
         "app_url",
         "max_sessions",
+        "guest_quota_mb",
     ];
     if !KEYS.contains(&k.as_str()) {
         return Err(format!("unknown setting {k} (one of: {})", KEYS.join(", ")));

@@ -84,7 +84,7 @@ export async function processPendingLink(): Promise<void> {
   try {
     if (p.kind === 'i') {
       const inv = A.inspectInvite(p.data);
-      if (inv.kind === A.InviteKind.Device) A.notify('Devices now link by camera: Settings → Devices → Link a new device.', 'error');
+      if (inv.kind === A.InviteKind.Device) A.notify('Devices now link by camera: Options → Devices → Link a new device.', 'error');
       else if (inv.kind === A.InviteKind.HubPairing) push({ t: 'pair', inv });
       else push({ t: 'accept', inv });
     } else if (p.kind === 'r') {
@@ -123,7 +123,7 @@ export const linkActions: Record<string, Action> = {
   'make-invite': ({ s }) => guarded(async () => swap(s, { t: 'invite', link: await A.createContactInvite(val('note')) })),
   'use-pasted': ({ s }) => {
     const p = A.parseLink(val('pasted'));
-    if (!p) return A.notify('That doesn’t look like an saymore link.', 'error');
+    if (!p) return A.notify('That doesn’t look like a saymore link.', 'error');
     app.pendingLink = p;
     close(s);
     // The camera screen it was opened from is done too (K3).

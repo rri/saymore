@@ -4,7 +4,7 @@
 #
 #   sudo saymore-hub-uninstall [--yes]        (installed by install.sh; or ./uninstall.sh from the release)
 #
-# Before running it, remove the hub from your identity in the app (Settings → Hubs → Remove), so
+# Before running it, remove the hub from your identity in the app (Options → Hubs → Remove), so
 # your devices stop looking for it. This script can't do that: only your devices can sign it.
 #
 # It deletes the hub's key, its stored conversations and attachments: they can't be recovered.
@@ -76,7 +76,7 @@ paths() {
 echo "This removes the saymore hub from this machine. Looking for its files…"
 if [ -x "$BIN" ] && [ -f "$DATA/hub.key" ]; then
 	runuser -u "$USER_NAME" -- env SAYMORE_HUB_DIR="$DATA" "$BIN" status 2>/dev/null | grep -E '^(hub key|owner pool|UDP port)' | sed 's/^/  /'
-	echo "  If the owner pool above is yours, remove this hub in the app first (Settings → Hubs)."
+	echo "  If the owner pool above is yours, remove this hub in the app first (Options → Hubs)."
 fi
 echo
 echo "To be deleted:"

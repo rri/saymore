@@ -73,13 +73,16 @@ cycles at load time.
 | `domain/state` | The app's data, change notification, notices, events | `domain.test.mjs` (via rules) | F4 |
 | `domain/rules` | Pure decisions: links, status order, primary hub, stale channel keys, member order, code comparison | `domain.test.mjs` | K3, D42, T6, C4, RC1 |
 | `domain/identity` | Load, create, join (and cancel), unlock, names, preferences, wipe | e2e | W1–W5, J1, L1 |
-| `domain/pool` | Logs, operations, proposals, suspension, recovery, linking, tickets | core tests, e2e `fetch` | R5, R6, D44 |
+| `domain/pool` | Logs, operations, proposals, suspension, recovery, linking, tickets, signing out | core tests, e2e `fetch` | R5, R6, D44 |
 | `domain/keyring` | Box keys, conversation keys, sealing and opening, call keys | `crypto.test.mjs`, e2e | D41, T5, T6, R8 |
-| `domain/convs` | Contacts, conversations, messages, receipts, channels, own-device sync | e2e `flow` | C1–C4, R9 |
+| `domain/convs` | Contacts (and deleting them), conversations, messages, receipts, channels and their shared names, own-device sync | e2e `flow`, `spec` | C1–C4, N1, R9 |
 | `domain/invites` | Invites, replies, links, pairing | e2e `flow`, `share` | I1–I4, PA1, R2, R3 |
-| `domain/files` | Encrypted attachments | e2e `flow`, `spec` | C2, T1 |
+| `domain/files` | Encrypted attachments: photo scaling, parallel upload to every hub, progress | e2e `flow`, `spec` | C2, T1 |
 | `domain/sharing` | Shared hubs: grants, adoption, switching off | e2e `share` | D42, R4 |
+| `domain/signals` | Sealed device-to-device signals through a hub, dispatched by kind | e2e `flow`, `spec` | D46, T3 |
+| `domain/presence` | "here" signals about every minute; online for 2.5 minutes after one | e2e `spec` | H1, C1, T25 |
 | `domain/calls` | Calls: direct then SFU, sealed signals and frames | e2e `flow`, `spec` | CA1–CA3, T2, T3 |
+| `domain/api` | The domain as one namespace for the interface; loads every module so its handlers register | — | — |
 | `domain/fetch` | Device-to-device payloads and the direct connection | e2e `fetch` | D32, D33 |
 | `net/hubconn` | One hub connection from a ticket; attestation | e2e | T18 |
 | `net/hubs` | Which hubs, reconnecting, replies, frame routing | `domain.test.mjs` (primary), e2e | D1, D40, D42 |
@@ -96,10 +99,11 @@ cycles at load time.
 | `ui/screens/start` | Opening, storage, reset, iOS gate, welcome, setup, join, lock | e2e, visual | W1–W5, J1, L1 |
 | `ui/screens/convs` | List, conversation, details, new channel, call screen | e2e, visual | H1, C1–C4, N1, CA3 |
 | `ui/screens/links` | Invites, replies, camera, photos, paste, pairing | e2e, visual | I1–I4, K1–K3, PA1 |
-| `ui/screens/settings` | Settings, profile, security, recovery, devices, preferences, hubs, settle | e2e, visual | ST1–ST5, RC1, HB1, RS1 |
+| `ui/screens/settings` | Options (with Sign out), profile, security, recovery, devices, preferences, hubs, settle | e2e, visual | ST1–ST5, RC1, HB1, RS1 |
 | `ui/screens/sync` | The guided sync card | e2e `fetch`, visual | SY1 |
 | `ui/app` | Which screen, actions, after-render work, the persistent file input | e2e | — |
 | `styles.css` | The look | visual (layout, touch sizes, contrast light and dark) | P1, P2, P9, F5 |
+| `web/public` | The page, the install manifest and home-screen icons (`scripts/gen-icons.mjs`) | unit `icons` | — |
 | `main`, `sw` | Boot (link out of the address bar); verified updates | e2e `sw`, `spec` | T26, T30, T32, R7 |
 
 ## Equivalence with the previous implementation

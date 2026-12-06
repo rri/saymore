@@ -1,6 +1,6 @@
 # saymore — Design (hub model)
 
-Status: **design agreed and implemented, 2026-12-04; all decisions D1–D30 made (see §16 for status and departures).** This replaces every earlier version of this document. Items marked **Dn** are decisions (§15). Items marked **Sn** are technical facts still to be confirmed by a spike (§13).
+Status: **design agreed and implemented; decisions D1–D50 made (2026-12-06; see §16 for status and departures).** This replaces every earlier version of this document. Items marked **Dn** are decisions (§15). Items marked **Sn** are technical facts still to be confirmed by a spike (§13).
 
 Decided:
 - License: AGPL-3.0-only. Rust for the protocol core and the hub, BLAKE3 in WASM.
@@ -14,7 +14,7 @@ Decided:
   - a conversation is offline when none of its participants' hubs is online.
 - **D1: the rule is strict.** There are no hub-less exceptions, not even in person, and not for syncing your own devices.
 - **D2: content goes through the hub, or directly when possible.** The baseline is through a participant hub. Devices switch to a direct path when one is possible without any third party.
-- D3–D30: see §15. All are decided.
+- D3–D50: see §15. All are decided.
 
 ---
 
@@ -43,26 +43,28 @@ A secure, private, minimal peer-to-peer app for text, images, audio and video, b
 | F1 | `https://saymore.fyi` is a secure context everywhere. | Camera and microphone, WebCrypto (Ed25519), persistent storage, service workers, the Clipboard API and Web Share all work on every device. |
 | F2 | A browser can't listen for incoming connections, but it **can open a WebRTC connection to a server it knows**, using only the server's address, ICE credentials and certificate fingerprint. The browser builds the server's side of the connection setup itself, with no signaling (libp2p's "WebRTC-direct" does this, S1). | A device needs only a **ticket** to reach a hub. Browser-to-browser connections still need signaling, and the hub provides it. |
 | F3 | A native WebRTC stack can run as a lightweight ICE server (ICE-lite) and serve many connections on **one UDP port**, telling them apart by ICE username. It can accept any client certificate and check who the client is after the handshake. | The hub has a single sticky port, and devices it has never seen can connect, so invites only need to travel one way. |
-| F4 | ~~A native process can talk to the home router (PCP, NAT-PMP, UPnP-IGD) and map a port.~~ **Revised (D3/D4, round 3):** at the scale of thousands of hubs, home routers often have mapping switched off, sit behind shared IPv4 (CGNAT) or double NAT, change IPv4 addresses, and block inbound IPv6 by default; a hub can't learn its own reachability from the inside. | Hubs are IPv6-only on UDP 443, and setup proves reachability before installing (D39). |
+| F4 | ~~A native process can talk to the home router (PCP, NAT-PMP, UPnP-IGD) and map a port.~~ **Revised (D3/D4, round 3):** at the scale of thousands of hubs, home routers often have mapping switched off, sit behind shared IPv4 (CGNAT) or double NAT, change IPv4 addresses, and block inbound IPv6 by default; a hub can't learn its own reachability from the inside. | Hubs are IPv6-only on one UDP port (D45), and setup proves reachability before installing (D39). |
 | F5 | Home routers and mobile carriers drop unsolicited inbound packets. Outbound connections are let through and replies come back. | Browser devices always connect *out* to a hub. A hub must be reachable inbound: a mapped port, public IPv6, or a VPS. |
 | F6 | iOS suspends web apps in the background. Home-screen web apps keep storage separate from Safari's, and Safari tabs lose their storage after 7 days without use. | On iOS the app must be added to the Home Screen before an identity is created (D15). Links opened in Safari need a paste step into the installed app. |
 | F7 | Web Push needs Apple's, Google's or Mozilla's push servers. | There are no push notifications. Notifications only happen while the app is open. |
 
 ## 4. Architecture
 
+[ARCHITECTURE.md](ARCHITECTURE.md) has the full picture, with diagrams of the system, the code and
+how the parts work together. In brief:
+
 ```
-                 https://saymore.fyi  (static: web app, hub binaries, signed releases — never on the path)
-                        │                                   │
-                        ▼                                   ▼
-  Alice's pool                                         Bob's pool
-  ┌────────────────────────────────────┐               ┌──────────────────┐
-  │ saymore-hub (daemon, systemd)         │◀──── DTLS ────│ Phone PWA        │
-  │  UDP :sticky port, ICE-lite, SFU   │◀──── DTLS ────│ Laptop PWA       │
-  │  store-and-forward, signaling for  │               └──────────────────┘
-  │  participants                      │
-  │ Phone PWA ──── DTLS ──▶ hub        │   Side channel: invite → (reply ← only if
-  │ Laptop PWA ─── DTLS ──▶ hub        │   the invitee alone has a hub)
-  └────────────────────────────────────┘
+            https://saymore.fyi  (static: web app, hub binaries, signed releases; never on the path)
+                   │ install, verified updates                │
+                   ▼                                          ▼
+  Alice's pool                                     Bob's pool
+  ┌──────────────────────────────────────┐         ┌────────────────────┐
+  │ saymore-hub (daemon, systemd)        │◀─ DTLS ─│ Phone (web app)    │
+  │  one UDP port, ICE-lite, SFU,        │         └────────────────────┘
+  │  store and forward (ciphertext only) │
+  │ Phone (web app) ── DTLS ──▶ hub      │   Side channel: invite ──▶ (a reply ◀── only
+  │ Laptop (web app) ─ DTLS ──▶ hub      │   when the invitee alone has a hub)
+  └──────────────────────────────────────┘
 ```
 
 The components:
@@ -144,7 +146,7 @@ For the conversations its pools are in, a hub:
 - **Fans out channel messages** to members' devices that are connected to it.
 - **Forwards call media** as an SFU, for participants connected to it.
 - **Syncs** with the other participant hubs of the same conversation (D8).
-- **Signals direct paths (D2).** It passes along connection setup between its participants' devices, so two devices can try a direct connection over their IPv6 addresses (no STUN, D4). When a direct path fails, it relays their already-encrypted traffic, as a TURN-style relay for its own participants only (D30). The DTLS session stays end-to-end between the devices.
+- **Signals direct paths (D2).** It passes along sealed connection setup between its participants' devices, so two devices can try a direct connection over their IPv6 addresses (no STUN, D4). When a direct path fails, the call goes through its SFU instead, still end-to-end encrypted frame by frame (D46; the relay of D30 was not built, §16).
 - **Enforces the rule:** it accepts and forwards only for conversations its pool is in, and only to and from their participants.
 
 ## 7. Transport and security
@@ -155,17 +157,17 @@ For the conversations its pools are in, a hub:
 - **Signed messages.** Every message is signed by its author's instance key, so integrity holds end to end even when a hub forwards it.
 - **Confidentiality.**
   - Every hop is DTLS between two participants' instances.
-  - A hub can read the content it stores and forwards. That is acceptable because it belongs to a participant.
-  - Content at rest on a hub is protected by the host's security: full-disk encryption is recommended, and the systemd sandbox limits access.
+  - Content is end-to-end encrypted on devices (D41): messages and attachments under conversation keys, call frames under per-sender keys (D46), call and presence signals sealed. A hub stores and forwards only ciphertext, and refuses anything readable.
+  - Hubs still see metadata: which pools talk in which conversations (as IDs), when, how much, and from which IP addresses.
 - **What each party learns:**
 
   | Party | Learns |
   |---|---|
   | saymore.fyi | IPs that download the app or a hub binary; nothing about conversations |
-  | Hub owner | Participants' device IPs and timing, and content (they are a participant) |
+  | Hub owner | Participants' device IPs, timing and sizes, and which pools share conversations; not content |
   | Side-channel provider | That an invite was sent, and the hub address in it |
   | Network observers | That a device talks to a hub's IP and port |
-  | VPS provider (if the hub runs on one) | Everything on that machine: content at rest, IPs and timing. The owner chose to trust this host for their own hub. |
+  | VPS provider (if the hub runs on one) | What the hub owner sees: ciphertext at rest, IPs and timing. It can also take over the hub's key and act as the hub. |
 
 - **Keys.**
   - On devices: non-extractable WebCrypto Ed25519 keys for signing; `ed25519-dalek` `verify_strict` in WASM for verification (D17).
@@ -176,23 +178,23 @@ For the conversations its pools are in, a hub:
 
 ### 8.1 1:1
 - The participants are two pools, served by either pool's hubs.
-- Message status: *Sending* → *On hub* (stored on a participant hub) → *Delivered* (a signed receipt from a device in the recipient's pool) → optionally *Read* (D11).
-- When no participant hub is online, the conversation shows **"Offline: no hub online"**, and new messages wait on the device.
+- Message status: *Sending…* → *✓ Sent* (stored on a participant hub) → *✓✓ Delivered* (a signed receipt from a device in the recipient's pool) → optionally *✓✓ Read* (D11).
+- The conversation shows whether the other person is online (presence, D50) and which hub carries it; when no participant hub is online it shows **"No hub online"**, and new messages wait on the device.
 
 ### 8.2 Channels
 - **Roster (D6):** fixed when the channel is created; it can never grow. There are no admins and no roles. Each member may only leave, by signing a leave record for their own pool; nobody can remove anyone else. The channel is dissolved when every member has left.
 - Every member pool's hubs may serve the channel. If the only hub-running member leaves, the channel goes offline unless another member runs a hub.
-- **Creating a channel (D6):** the creator picks the members from her own contacts, and the roster is signed at creation. Each member's app shows the new channel, where they can participate or leave.
+- **Creating a channel (D6):** the creator names it and picks at least one member from her own contacts, and the roster is signed at creation. Each member's app shows the new channel, where they can participate or leave; leaving removes it from their list. The name is shared: any member can change it, and the latest change wins.
 - **Private chat between channel members** (D12): a member taps "Start private chat", which sends a single-use invite and ticket *as a channel message* addressed to one member. The invite is **bound to that member's pool ID**, so the hub that relays it can't redeem it. The resulting 1:1 uses only the two members' own hubs.
 
 ### 8.3 Attachments
-- Content-addressed with BLAKE3, and checked chunk by chunk as it arrives.
-- Uploaded once to a hub, which keeps it on disk and serves every recipient.
-- Transfers resume after interruption. The size limit is D20.
+- Encrypted on the sending device with a random file key, which travels in the sealed message (D41). Photos over 1.5 MB are scaled to at most 2560 px first.
+- Content-addressed with BLAKE3 (of the ciphertext), and checked when complete.
+- Uploaded to every participant hub in parallel, and announced once one hub has all of it; recipients download, decrypt and verify on tap. The size limit is D20.
 
 ### 8.4 Calls
 - Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2). **Every frame is end-to-end encrypted (D46)**: sealed per sender in the browser (encoded transforms), so the SFU forwards frames it can't read; call signals are sealed under the conversation key. A browser that can't encrypt frames doesn't call.
-- The cap is **adaptive** (D21): the hub measures its upload bandwidth, sets the participant cap from it, and lowers video quality as people join. When a direct path between two devices fails, the hub relays their encrypted traffic (D30) rather than terminating it, so 1:1 calls stay end-to-end between devices.
+- The cap comes from the hub's configured upload bandwidth (D21, §16). When a direct path between two devices fails, the call goes through the hub's SFU, where frames stay end-to-end encrypted (D46).
 
 ## 9. Onboarding, invites and device linking
 
@@ -200,7 +202,7 @@ For the conversations its pools are in, a hub:
 - **Invite:** `https://saymore.fyi/#i=<base64url>`. It also works pasted into any domain's app, or on its own.
 
   Payload, signed by the inviter's instance:
-  - version and type (contact, channel or device);
+  - type (contact, device or hub pairing); the record's version is in its signing tag (`saymore/invite/1`);
   - pool ID, manifest hash, invite secret, expiry;
   - the inviter's hub tickets, **or** a "please reply with your hub" flag if the inviter has no hub.
 
@@ -220,7 +222,7 @@ For the conversations its pools are in, a hub:
 **Invites are single-use** (D9). A second use shows "This invite was already used — ask for a new one."
 
 ### 9.3 Linking your own browser device and fetching between devices (D32, D33)
-- **With a hub,** your devices keep each other current through it, automatically: conversations, contacts, your display name and the names you gave contacts and channels.
+- **With a hub,** your devices keep each other current through it, automatically: conversations, contacts, your display name, the names you gave contacts, and contacts you deleted (D49).
 - **Without one, a device fetches from another by camera.** Fetching is one-way: the device that points its camera *pulls* from the one showing a code.
   1. The showing device displays an animated QR code (fountain-coded, D35) carrying: the identity's log, contacts (with their logs, so their hubs are known), display name and names, conversations from the recent window (1, 2 or 4 weeks, or everything; default 2 weeks), optionally their attachments (default off), and a WebRTC offer.
   2. The fetching device reads it with its camera (the back camera on a phone) and takes in what it got.
@@ -245,23 +247,24 @@ For the conversations its pools are in, a hub:
    - Opening saymore.fyi on iOS shows "Add to Home Screen" before anything else (D15).
    - Desktop and Android offer install, and request persistent storage.
 2. **Conversation status is always visible:**
-   - Online: shows which hub;
-   - Offline: no hub online;
-   - Last synced: the time.
+   - whether the other person is online (D50), or how many members of a channel are;
+   - which hub carries it ("via your hub", "via their hub");
+   - "No hub online" when none is.
 3. **No push notifications.**
    - In the app: an unread badge, the title and favicon, and a sound while open.
-4. **Camera button** beside Settings (round 4, D43): it reads any saymore code (invite, reply, hub pairing, another device's sync code) and takes photos to send to a conversation. "Paste a link" lives on the camera screen.
-5. **Hubs** appear in Settings → Hubs (own and shared, in the order added, with the one in use marked), showing:
+4. **Camera button** beside Options (round 4, D43): it reads any saymore code (invite, reply, hub pairing, another device's sync code) and takes photos to send to a conversation. "Paste a link" lives on the camera screen.
+5. **Hubs** appear in Options → Hubs (own and shared, in the order added, with the one in use marked), showing:
    - status, reachability and when it was last confirmed;
    - address and port;
    - storage used;
    - version, and whether an update is available;
-   - "Add a hub", with a guide to download the binary for your OS and architecture from saymore.fyi, verify it, install it and pair it;
-   - "Remove hub", which is a quorum change.
+   - "Add a hub", with a guide to download the binary for your architecture from saymore.fyi, install it and pair it (shown only while you have no hub of your own);
+   - "Remove", which any one device may do (D44).
 6. **Recovery:**
    - a lost device: suspend it from any other device; it is wiped if it reconnects;
    - a lost hub means `init --new` or a new machine plus pairing, and contacts need a fresh invite only if they hold no other ticket;
-   - a disputed suspension: settled with the recovery key (D14).
+   - a disputed suspension: settled with the recovery key (D14);
+   - signing out: a device removes itself from the identity and erases its data (D48).
 
 ### 10.1 Interface principles
 
@@ -271,15 +274,15 @@ From the first round of feedback on the running app:
 2. **Raise a limit only where it blocks the task**, with the action that removes it. "You need a hub" appears when someone tries to reach a person and neither side has one, not as a standing notice. Router ports come up when a hub turns out unreachable, not in its download instructions.
 3. **Only actionable text.** Remove notes nobody can act on (that the app can't notify while closed; the version number).
 4. **Name the user's job, in their terms.** "Set up this device", "Fetch from another device"; one-way transfers are *fetching*, not syncing.
-5. **Consistent controls.** Actions are buttons, not links, and buttons are centred. Every sub-page (Devices, Hubs) has a Back button to Settings.
+5. **Consistent controls.** Actions are buttons, not links, and buttons are centred. Every sub-page (Devices, Hubs) has a Back button to Options.
 6. **Exact, plain data.** ISO dates (`2026-12-04`), the full identity hash, state as a bold value ("Recovery code: **not set**").
-7. **Optional where it's safe.** A PIN is optional; settings have defaults and live in Settings.
-8. **Identity first.** The brand (icon and wordmark) opens the app; who you are (picture, full hash, display name) opens Settings.
+7. **Optional where it's safe.** The device lock is optional (D37); settings have defaults and live in Options.
+8. **Identity first.** The brand (icon and wordmark) opens the app; who you are (picture, full hash, display name) opens the menu, now called Options (D48).
 
 From the second round:
 
 9. **One screen at a time, phone-sized.** A single column, even on a wide screen. Every screen has a bar (Back, title, actions), a body and a footer of large buttons (48 px touch targets).
-10. **Navigation never surprises.** Back returns to the screen above, never further; finishing a task closes only that task's screen; a sub-setting never throws you out of Settings. Settings are grouped by topic: Profile, Security, Devices, Sync preferences, Hubs.
+10. **Navigation never surprises.** Back returns to the screen above, never further; finishing a task closes only that task's screen; a sub-setting never throws you out of Options. Options are grouped by topic: Profile, Security, Devices, Sync preferences, Hubs, then Sign out.
 11. **Guide multi-device tasks step by step,** showing where you are on both devices (the sync card: front, this device's code; back, its camera).
 12. **Spacing from one scale.** Every space and size comes from a 4 px grid, one touch size, two radii and one column width (`web/src/styles.css`); identifiers are shown so the first and last four characters stand out.
 13. **Status icons mean one thing each:** fetched (✓), failed (✗), skipped by your preferences (–).
@@ -288,13 +291,15 @@ From the second round:
 
 - saymore.fyi serves the web bundle, the service worker and the hub release files, from a **self-hosted static server** (D26), with access logs disabled. No analytics.
 - Code trust (D19): reproducible builds of the web bundle and the hub binaries. A release manifest of their hashes is signed by the release key.
-  - The service worker checks each web update against the signed manifest and asks the user, showing the hash, before activating it.
+  - The service worker installs a web update only if the signed manifest verifies and every file matches it; the new version then waits until the user taps Update.
   - `saymore-hub` checks downloaded updates against the same manifest.
   - Mirrors serve the same signed files.
 - Known limit: the browser fetches the service worker script itself from the server, so a malicious server can eventually replace it. Mirrors and reproducible builds make that detectable, not impossible.
-- The wire protocol carries an explicit version with negotiation, so web apps from different domains and hubs on different versions interoperate.
+- Every signed record's domain-separation tag carries its version (`saymore/msg/1`, …). There is no version negotiation yet: a change to a record means a new tag, and old and new apps then refuse each other's records.
 
 ## 12. Codebase changes
+
+The plan as of 2026-12-04, kept for the record; [MODULES.md](MODULES.md) describes the code as it is.
 
 | Component | Fate |
 |---|---|
@@ -318,9 +323,11 @@ From the second round:
 | S8 | How big is the static musl hub? Which DTLS backend does str0m need (OpenSSL vendored statically, or pure Rust)? Does the systemd sandbox work as intended? | Tuning |
 | S9 | ~~Is the WebAuthn PRF extension (passkey-derived key wrapping) available everywhere?~~ Dropped: passkeys were removed (D37). | — |
 
-Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new identity to be created that **overwrites the existing one** (`web/src/storage.ts:24`, `web/src/state.ts:231`).
+Known bug, fixed in phase 0: a slow IndexedDB open (350 ms timeout) created a new identity that **overwrote the existing one**. `store/db` now tells an empty store from an unreadable one (W5).
 
 ## 14. Phases
+
+All done (§16); kept for the record.
 
 0. **Spikes S1–S9.** S1 decides whether one-way tickets work. Fix the storage overwrite bug.
 1. **Core:** the protocol modules in Rust, golden vectors, fuzzing; the new WASM build and API; the WebCrypto keystore; crypto removal; esbuild with `tsc --noEmit` (D23); GitHub Actions CI (D24) running build, tests, size budget (120 KB gzip, D18), hub builds for both architectures, and Playwright.
@@ -338,8 +345,8 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 |---|---|---|---|
 | D1 | Strict hub rule, even for in-person contact and own-device sync | Strict | **decided: strict between identities; revised 2026-12-05:** a pool's own devices may exchange data directly (camera fetch, local WebRTC), without any hub (D32). Hubs are needed only to talk to other identities, and one participant's hub is enough |
 | D2 | How content travels | Through hubs; direct when possible without a third party | **decided** |
-| D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd). **Round 3:** hubs are IPv6-only, on UDP 443 |
-| D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **revised in round 3:** no port mapping and no fallbacks; IPv6 only, UDP 443, and setup proves reachability (D39) |
+| D3 | Hub OS and architecture targets | Linux x86-64 and ARM64 (static musl, systemd) first; macOS (launchd) and FreeBSD later | **decided: Linux only, permanently** (x86-64 and ARM64, static musl, systemd). **Round 3:** hubs are IPv6-only (the port: D45) |
+| D4 | Hub reachability | Automatic PCP/NAT-PMP/UPnP plus IPv6 pinholes, with a manual fallback; no STUN | **revised in round 3:** no port mapping and no fallbacks; IPv6 only, one UDP port (D45), and setup proves reachability (D39) |
 | D5 | Hub key rights | Restricted: cannot vote on pool changes, can be removed by quorum | **decided: restricted** |
 | D6 | Channel roster changes | Admins sign changes; the creator is the first admin; anyone may leave | **decided: the roster is fixed at creation and can never grow; members may only leave themselves, and nobody can remove others; the channel is dissolved when everyone has left** |
 | D7 | Hub retention and history | Full history of own conversations; undelivered messages kept 30 days; new members get history from when they join | **decided: full history; each hub sets its own retention; the default is no expiry** |
@@ -349,7 +356,7 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D11 | Read receipts | Off by default, opt-in per contact | **decided** |
 | D12 | Private chat between channel members | Via a single-use invite sent in the channel | **decided**; the invite can be redeemed only by the named recipient's pool, so a channel hub that relays it can't use it |
 | D13 | Protecting against lost or stolen devices | (originally: leases) | **decided: no key expiry; app lock + suspend from any one device with a 7-day contest window + remote wipe.** App lock revised by D37 |
-| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked.** It can also be generated or regenerated any time in Settings → Devices (regenerating invalidates the old one, and asks for the PIN if there is one) |
+| D14 | Recovery key | Optional, offered after the first device link | **decided: used only to settle disputes; mandatory before a second voting device is linked.** It can also be generated or regenerated any time in Options → Security (it is confirmed by typing it again, and regenerating invalidates the old one) |
 | D15 | iOS install before identity | Required | **decided: required** |
 | D16 | Wire encoding | Custom length-prefixed records | **decided** |
 | D17 | Signing and verification | Devices: non-extractable WebCrypto Ed25519 keys, `verify_strict` in WASM. Hub: `ed25519-dalek`. | **decided** |
@@ -371,20 +378,23 @@ Known bug to fix early: a slow IndexedDB open (350 ms timeout) causes a new iden
 | D33 | Linking a device with a single fetch | Admit key in the code; the new device adds itself | **decided:** `Admit` (quorum, expiring, needs a recovery key) and `Join` (no op signatures; two head-independent statements) operations, and `pool::merge`, which moves joins onto the preferred branch. Known limit: someone who captures the admit key from the screen before it's used can join instead; they then appear in Devices and can be suspended |
 | D34 | QR decoder for the camera | Own, in the Rust WASM core | **decided: own, no dependencies** |
 | D35 | Fountain code for animated QR codes | Own LT code | **decided: own LT code. Implemented differently, for review:** a systematic random linear fountain code (one pass of plain blocks, then repair frames that each XOR a random half of the blocks, solved by Gaussian elimination). In tests, LT's sparse frames wasted about 26% of frames after a missed-frame first pass; this wastes under 5% |
-| D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Settings, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
+| D36 | Display name | Shown on your own devices only | **decided:** set at device setup and in Options → Profile, shared between your own devices (through own hubs or a fetch), never sent to contacts (D10 stands) |
 | D37 | App lock | Passkey or PIN | **decided: optional PIN only (round 1); revised in round 2: no PIN at all.** Each device may turn on its own device lock (Face ID, fingerprint, screen lock) through a passkey with the PRF extension, which encrypts the key. The switch is per device and shown only where the device has a built-in unlock that supports PRF; it's off by default. Older PIN-locked devices are converted at their next unlock |
 | D38 | Hub firewall | Open the port or print the command | **decided: the installer opens the hub's UDP port** in firewalld (default and active zones) or ufw, records what it opened, and the uninstaller closes exactly that |
 | D39 | Hub setup | Check the environment; fail with the gap named | **decided:** checks 1–4 (§6.3), the last by saymore.fyi's generic, stateless probe; installation rolls back on any failure |
 | D40 | Address updates for contacts | Push, hub-to-hub delivery, newer-log replies, rediscovery | **decided:** the four paths in §6.3; 1:1 conversations registered at both people's hubs |
-| D41 | Hubs reading content | Encrypt only on shared hubs, or everywhere | **decided (round 4): end-to-end encryption of all conversation content on every hub.** Device and pool box keys (X25519) in the pool log; 1:1 keys agreed from pool box keys, channel keys sent wrapped; AES-256-GCM. Hubs still see metadata (who talks with whom as IDs, timing, sizes, IPs): accepted and shown on the sharing switch. A new pool box key after each suspension. Call media through the SFU: open item |
+| D41 | Hubs reading content | Encrypt only on shared hubs, or everywhere | **decided (round 4): end-to-end encryption of all conversation content on every hub.** Device and pool box keys (X25519) in the pool log; 1:1 keys agreed from pool box keys, channel keys sent wrapped; AES-256-GCM. Hubs still see metadata (who talks with whom as IDs, timing, sizes, IPs): accepted and shown on the sharing switch. A new pool box key after each suspension. Call media: end-to-end too (D46) |
 | D42 | Using a contact's hub | — | **decided (round 4):** a per-contact switch grants use of your hubs; the contact's devices add them automatically, in order of first appearance, one in use at a time and kept while it works; a hub switched off stays off; on revocation the hub keeps the data 7 days, then erases it. A person can have a hub (own or shared) and add contacts, or have none and add contacts who have one |
-| D43 | Reading codes | Ask people to point their phone's camera | **decided (round 4): a camera button in the app** beside Settings, for codes and photos; "Paste a link" on its screen |
+| D43 | Reading codes | Ask people to point their phone's camera | **decided (round 4): a camera button in the app** beside Options, for codes and photos; "Paste a link" on its screen |
 | D44 | Admitting devices and changing hubs | Quorum | **decided (round 4): any one device** may admit a new device and add or remove a hub; other key changes keep quorum |
+| D45 | Hub port | UDP 443 | **revised (round 4): one UDP port from 5051–5060**, the first free one at setup, kept after that; no capability needed |
 | D46 | Calls through a hub | Frame encryption, or refuse | **decided (round 5): every call frame sealed per sender** (AES-GCM, key from the conversation key and the sender's device key, codec header left readable, replay window); call signals sealed and authenticated; browsers without encoded transforms refuse to call |
 | D47 | Rewrite | Web app only, or everything | **decided (round 5): web app, core and hub rewritten as specified, tested modules** (docs/MODULES.md), wire protocol unchanged; plain TypeScript, no framework, no runtime dependencies |
-| D45 | Hub port | UDP 443 | **revised (round 4): one UDP port from 5051–5060**, the first free one at setup, kept after that; no capability needed |
+| D48 | Signing out | Sign out only, or remove and erase | **decided (round 6):** the menu is called Options and ends with Sign out, which, after confirming, removes this device from the identity (it may do so alone) and erases its data; it can't be undone |
+| D49 | Deleting a contact | Hide, or erase | **decided (round 6): erase** the contact, the 1:1 conversation and its attachments on all of your own devices (synced as a tombstone); shared channels stay |
+| D50 | "Online" | Hub connected, or real presence | **decided (round 6): real presence.** While the app is open, devices send contacts a sealed `here` signal about every minute; a contact is online for 2.5 minutes after one arrives. Hubs see the timing (T25) |
 
-## 16. Implementation status (2026-12-04)
+## 16. Implementation status (2026-12-06)
 
 Every phase has been implemented once, end to end; this section records what exists, where the
 implementation departs from the plan, and what still needs review or real-world testing.
@@ -412,8 +422,8 @@ passkeys, D37.)
 
 1. **D30 is not implemented.** A TURN-style relay needs a separate relayed port per allocation,
    which conflicts with the hub's single sticky port. When a direct 1:1 path fails, calls fall
-   back to the SFU (the hub sees the media, as it sees messages). Options: give up D30, or allow
-   a small extra port range for relaying.
+   back to the SFU; since round 5 the frames are end-to-end encrypted there (D46), so the hub
+   can't see the media.
 2. **D21 adaptive cap** uses the configured `upload_mbps` (default 20 Mbit/s → 4 people), not a
    measurement of the hub's upload.
 3. **D8 replication** is carried by devices: each device hands messages to the conversation's
@@ -427,8 +437,9 @@ passkeys, D37.)
    conversation, carried only by its own hubs; without one, devices fetch them (D32).
 6. **D13 remote wipe** happens on *removal*; a *suspended* device keeps its data so its owner can
    contest, but shows only the contest banner.
-7. **Hub settings** are changed with `saymore-hub set` on the machine; the app shows hub status and
-   sets retention through `ADMIN`.
+7. **Hub settings** are changed with `saymore-hub set` on the machine (deploy/hub/README.md); the
+   owner's devices see hub status and change retention, attachment size, upload bandwidth and
+   automatic updates through `ADMIN`.
 8. The prototype's `DESIGN_DECISIONS.md` and `SECURITY_AUDIT.md` were removed (they described the
    prototype); SPECIFICATION and THREAT_MODEL were rewritten for this design.
 
@@ -441,15 +452,15 @@ core (D34) and the fountain code (D35, implemented differently, see the register
 still redeems device invites; the app no longer makes them. Not yet tested on real phones: camera focus and frame rates for the animated code, and
 the direct connection across real home networks (mDNS host candidates).
 
-**Round 3 (2026-12-05):** hubs are IPv6-only on UDP 443 with no port mapping or STUN; the
+**Round 3 (2026-12-05):** hubs are IPv6-only on UDP 443 (since round 4, D45: one port from 5051–5060) with no port mapping or STUN; the
 installer proves reachability before installing, using saymore.fyi's generic probe
 (`crates/saymore-probe`, D39); address changes reach contacts through four paths, including
 hub-to-hub delivery (D40). This also fixed a gap in D8: a 1:1 conversation was never registered
 at the second person's hub, which therefore didn't carry it; devices now register it (`DM`).
 
 **Round 4 (2026-12-05):** hubs use one UDP port from 5051–5060 (D45); any one device admits a
-device or changes hubs (D44); end-to-end encryption of content and attachments (D41, `web/src/e2e.ts`,
-`web/src/keyring.ts`), with hubs refusing anything readable; shared hubs (D42, `GRANT`, a hub
+device or changes hubs (D44); end-to-end encryption of content and attachments (D41; now `web/src/crypto/box.ts`
+and `web/src/domain/keyring.ts`), with hubs refusing anything readable; shared hubs (D42, `GRANT`, a hub
 serving several pools); the camera button (D43); the update banner on every screen (an older
 version could stay stuck behind its lock screen). Departure noted: when a 1:1 call's direct path
 fails, the implementation joins the hub's SFU rather than relaying encrypted traffic (D30), so
@@ -470,3 +481,15 @@ inside rendering; mismatched glyph icons. Threats closed: hub-side SDP tampering
 frame replay, session and frame floods (rate limits), disk exhaustion by guests (quotas), oversized
 logs (caps). The web app, core and hub were then rewritten as the modules in docs/MODULES.md
 (D47).
+
+**Round 6 (2026-12-06):** the build and tests were profiled (browser suites from about 5 minutes
+to 1, run four at a time). The project was renamed from its working name to saymore at
+saymore.fyi, protocol tags included, with a new icon (three bodies on one orbit) and a Young Serif
+wordmark. From the owner's notes on the running app: the menu became Options with Sign out (D48);
+contacts can be deleted (D49); "Online" is real presence (D50); channels need one other member and
+share their name; leaving removes a channel; attachments show progress and upload to every hub in
+parallel; message status reads Sending…, Sent, Delivered, Read; a slow action disables only its own
+button; spacing follows written rules. Fixed: a removed hub could never be added back (switching a
+shared hub off and on failed); an invite made right after pairing a hub could leave the hub out;
+a renamed channel kept its old name on the device that renamed it; the home-screen icon was blank.
+The site's temporary password was removed, and CI deploys every green push to `main`.

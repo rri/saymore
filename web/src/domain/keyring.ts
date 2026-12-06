@@ -222,7 +222,7 @@ async function pairFor(c: Conv, mine: BoxPair, theirs: Bytes): Promise<{ kid: By
 /// The key to send with in a conversation; makes a new channel key when needed.
 async function sendKey(c: Conv): Promise<{ kid: Bytes; key: Bytes }> {
   const mine = ownCurrent();
-  if (!mine) throw new Error('This device doesn’t have your encryption key yet. Sync it with another of your devices (Settings → Devices).');
+  if (!mine) throw new Error('This device doesn’t have your encryption key yet. Sync it with another of your devices (Options → Devices).');
   if (c.kind === 1) {
     const peer = peerOf(c);
     const theirs = peer === myPool() ? mine.pub : current(peer);

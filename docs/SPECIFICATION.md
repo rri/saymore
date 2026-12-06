@@ -166,8 +166,8 @@ Reply = pool[32] head[32] count Ticket* mac[32] signer[32] sig[64]
 mac   = BLAKE3-keyed(tagged("saymore/reply-key/1", secret), pool ‖ head ‖ tickets)
 ```
 
-Links: `https://saymore.fyi/#i=…` (invite, including pairing), `#r=…` (reply), base64url without
-padding. The fragment never reaches the server.
+Links: `https://saymore.fyi/#i=…` (invite), `#r=…` (reply), `#h=…` (hub pairing, printed by
+`saymore-hub pair`), base64url without padding. The fragment never reaches the server.
 
 - **Contact invite:** issued at the inviter's hubs (`ISSUE`), single-use. The invitee connects to a
   ticket's hub and sends `REDEEM(token, own pool log)`; the hub creates the 1:1 conversation and

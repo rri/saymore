@@ -175,7 +175,7 @@ test('conformance with the UX spec and threat model', async () => {
 
   await rule('K3, RC1: wrong input gets a clear message', async () => {
     await paste(carol, 'not a link');
-    await expect(carol.locator('.toast.error', { hasText: 'doesn’t look like an saymore link' })).toBeVisible();
+    await expect(carol.locator('.toast.error', { hasText: 'doesn’t look like a saymore link' })).toBeVisible();
     await settings(carol, 'security');
     await carol.click('[data-action=recovery]');
     await carol.fill('#rconfirm', 'AAAA');

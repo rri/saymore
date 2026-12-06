@@ -9,7 +9,7 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
 
 - **P1 One screen, phone-sized.** One column, at most 30rem wide, centred. Nothing scrolls sideways.
 - **P2 Large targets.** Every button and row is at least the touch size (`--tap`, 48px); icon
-  buttons are 48px square.
+  buttons are round, 44px across (P11).
 - **P3 Actions at the bottom.** Each screen's actions sit in its footer, full width, the main one
   first and highlighted (primary). At most one primary action per screen.
 - **P4 Navigation never surprises.** Screens form a stack. Back returns to the screen beneath,
@@ -69,7 +69,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.2 Conversations
 
-- **H1 Conversation list.** Bar: brand; Camera and Settings (own sigil) icons. S: one row per
+- **H1 Conversation list.** Bar: brand; Camera and Options (own sigil) icons. S: one row per
   conversation, most recent first: sigil or `#`, title, presence ("Online" / "Offline" for a
   contact, "N online" / "Nobody else online" for a channel, "No hub online" when no hub carries
   it), unread badge, a dot lit when someone is online. Presence: a contact is online when one of
@@ -114,18 +114,18 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   "The person who invited you doesn't have a hub, and neither do you…" and Hubs (primary) → HB1.
 - **I4 Send this reply back.** S: why, the reply link and QR code. A: Share…/Copy. When the
   inviter opens it, both are connected.
-- **K1 Camera.** S: the viewfinder and "Point the camera at an saymore code, or take a photo." A:
+- **K1 Camera.** S: the viewfinder and "Point the camera at a saymore code, or take a photo." A:
   Take a photo (primary) → K2; Paste a link → K3. R: an invite, reply or pairing code opens it
   (the camera screen closes); another own device's sync code continues on the sync screen with
   the camera running. Without camera access: how to allow it.
 - **K2 Send the photo to….** S: the photo, conversations (most recent first). A: a conversation →
   the photo is sent and C1 opens; Retake → K1.
-- **K3 Paste a link.** A: Open: an saymore link is processed (and K1 closes too); anything else →
-  "That doesn't look like an saymore link."
+- **K3 Paste a link.** A: Open: a saymore link is processed (and K1 closes too); anything else →
+  "That doesn't look like a saymore link."
 - **PA1 Add this hub?** S: the hub's address and port. A: Add hub → it joins the identity (one
   device suffices, D44); toast "Hub added…".
 
-### 3.4 Settings
+### 3.4 Options
 
 - **ST1 Options** (the screen behind the own sigil). Rows with current values: Profile (display
   name), Security (device lock, recovery code), Devices (count), Sync preferences (recent range),
@@ -198,7 +198,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   until Update (F3); a tampered release never installs.
 - **R8 Encryption (D41, D46):** hubs only ever receive sealed content, sealed call frames and
   sealed call signals; a message whose key hasn't arrived stays hidden and opens when it does.
-- **R9 Offline:** messages sent without an online hub wait (○) and go out when one connects.
+- **R9 Offline:** messages sent without an online hub wait as "Sending…" and go out when one connects.
 
 ## 5. Copy
 

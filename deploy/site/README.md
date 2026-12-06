@@ -27,9 +27,10 @@ build the static binary (`cargo build --release -p saymore-probe` in Alpine), th
 
 ## How a deploy works
 
-1. CI checks formatting, Clippy and every Rust test; type-checks the web app; runs the unit tests
-   and the browser tests (Chromium, Firefox, WebKit) against a real hub; builds static hubs for
-   x86-64 and ARM64.
+1. CI checks formatting, Clippy and every Rust test; type-checks the web app; runs the unit tests,
+   the browser tests (Chromium, Firefox, WebKit) against a real hub and the visual checks of every
+   screen in light and dark; audits Rust and npm dependencies; and builds static hubs for x86-64
+   and ARM64 (each natively, in Alpine).
 2. The deploy job checks that its commit is still the newest on `main`, builds the site with the
    hub releases, and signs the release manifest with the release key.
 3. It joins the tailnet as a short-lived `tag:ci` node and sends the site tarball over SSH as the

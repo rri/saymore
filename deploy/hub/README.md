@@ -57,10 +57,15 @@ matches the release manifest signed by the saymore release key built into the bi
 | `max_attachment_mb` | Largest attachment this hub accepts (default 100) |
 | `upload_mbps` | Upload bandwidth, which sets the call size cap (default 20) |
 | `auto_update` | `off` to stop automatic updates |
+| `guest_quota_mb` | Space each pool you share this hub with may use (default 1024) |
+| `max_sessions` | Most connections at once (default 512) |
+| `app_url` | The app's address, for pairing links and updates, if you use a mirror (default `https://saymore.fyi/`) |
+
+Your own devices can also change the first four in saymore (Options → Hubs → Details).
 
 ## Uninstall
 
-1. In saymore, remove the hub from your identity (Settings → Hubs → Remove), so your devices stop
+1. In saymore, remove the hub from your identity (Options → Hubs → Remove), so your devices stop
    looking for it. Conversations it carried continue through other participants' hubs.
 2. On the hub machine: `sudo saymore-hub-uninstall` (or `sudo ./uninstall.sh` from the release).
 
