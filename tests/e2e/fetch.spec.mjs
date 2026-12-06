@@ -49,7 +49,8 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await alice.click('[data-action=confirm-recovery]');
   await expect(alice.locator('h1')).toHaveText('Link a new device');
   // SY1: step 1 names what each side does first: the old device shows its code...
-  await expect(alice.locator('.steps li.now')).toHaveText('Scan this code using the app');
+  await expect(alice.locator('.steps li.now')).toHaveText('Scan this code using the other app’s camera');
+  await expect(alice.locator('.steps li')).toHaveText(['Scan this code using the other app’s camera', 'Flip the card', 'Scan the other app’s code using this camera', 'Done']);
 
   // The new device asks nothing: it goes straight to its camera (step 1).
   const { page: alice2, cam: alice2Cam } = await user('alice2');
@@ -57,12 +58,15 @@ test('link a device by camera, fetch back, connect directly, suspend', async () 
   await alice2.goto(site.url);
   await alice2.click('[data-action=join]');
   // ...and the new one, on its camera, scans it.
-  await expect(alice2.locator('.steps li').first()).toHaveText('Scan the code on your other device');
+  await expect(alice2.locator('.steps li').first()).toHaveText('Scan the other app’s code using this camera');
   const outcome = (page, item) => page.locator(`.results li[data-item=${item}]`);
   await expect(outcome(alice2, 'identity')).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
   for (const item of ['contacts', 'recent']) await expect(outcome(alice2, item)).toHaveAttribute('data-outcome', 'ok');
-  // Step 2: the new device now shows its own code; the old one flips to its camera.
-  await expect(alice2.locator('.steps li.now')).toContainText('Flip the card');
+  // Without an own hub, the new device shows its own code (flipped by itself: steps one and two
+  // struck, no Flip button); the old one flips to its camera.
+  await expect(alice2.locator('.steps li.past')).toHaveText(['Scan the other app’s code using this camera', 'Flip the card']);
+  await expect(alice2.locator('.steps li.now')).toHaveText('Scan this code using the other app’s camera');
+  await expect(alice2.locator('[data-sx=flip]')).toHaveCount(0);
   await film(alice2, aliceCam);
   await alice.click('[data-sx=flip]');
   // Both have fetched; the direct connection carries the rest, both ways.

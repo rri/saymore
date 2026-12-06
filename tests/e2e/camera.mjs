@@ -74,7 +74,8 @@ export function cameras(dir) {
     writeY4m(cam, raw.flatMap((f) => [f, f, f]));
   }
   /// Links a new device `name` to the identity on `old` (whose camera is `oldCam`), which is
-  /// showing its link code (Options → Devices → Link a new device): both scans, then Done.
+  /// showing its link code (Options → Devices → Link a new device), then Done. With an own hub
+  /// online one scan suffices; otherwise the old device scans back. `scans`: how many it took.
   async function link(old, oldCam, name, url) {
     const { page, cam } = await user(name);
     await film(old, cam);
@@ -82,12 +83,18 @@ export function cameras(dir) {
     await page.click('[data-action=join]');
     const outcome = (p, item) => p.locator(`.results li[data-item=${item}]`);
     await expect(outcome(page, 'identity')).toHaveAttribute('data-outcome', 'ok', { timeout: 60_000 });
-    await film(page, oldCam);
-    if (await old.locator('[data-sx=flip]').isVisible()) await old.click('[data-sx=flip]');
-    for (const p of [old, page]) await expect(p.locator('.steps li.now')).toHaveText('Done', { timeout: 60_000 });
+    const done = (p) => p.locator('.steps li.now', { hasText: 'Done' });
+    let scans = 1;
+    const fast = await expect(done(old)).toBeVisible({ timeout: 20_000 }).then(() => true, () => false);
+    if (!fast) {
+      scans = 2;
+      await film(page, oldCam);
+      if (await old.locator('[data-sx=flip]').isVisible()) await old.click('[data-sx=flip]');
+    }
+    for (const p of [old, page]) await expect(done(p)).toBeVisible({ timeout: 60_000 });
     await old.click('[data-sx=done]');
     await page.click('[data-sx=done]');
-    return { page, cam };
+    return { page, cam, scans };
   }
   return {
     user,

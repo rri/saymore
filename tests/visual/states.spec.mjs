@@ -236,6 +236,14 @@ test('every screen, in one walk', async () => {
   await alice.click('[data-action=link-device]');
   await expect(alice.locator('canvas.code')).toBeVisible();
   await shot(alice, '34-link-device');
+  // SY1: before any scan, a flip turns the steps around (the camera side first).
+  const steps = ['Scan this code using the other app’s camera', 'Flip the card', 'Scan the other app’s code using this camera', 'Done'];
+  await expect(alice.locator('.steps li')).toHaveText(steps);
+  await expect(alice.locator('[data-sx=flip]')).toHaveText('Flip to the camera');
+  await alice.click('[data-sx=flip]');
+  await expect(alice.locator('.steps li')).toHaveText([steps[2], steps[1], steps[0], steps[3]]);
+  await expect(alice.locator('[data-sx=flip]')).toHaveText('Flip to this device’s code');
+  await shot(alice, '34b-link-device-camera');
   await home(alice);
   const alice2 = await newUser('alice2');
   await alice2.goto(site.url);

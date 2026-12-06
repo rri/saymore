@@ -204,15 +204,20 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.6 Sync between own devices (D32, D33)
 
-- **SY1** A guided three-step screen around a card: front, this device's animated code; back,
-  this device's camera. Steps: 1 "Scan this code using the app", or "Scan the code on your other
-  device" when the card starts on the camera (a device being linked, or one that came from the
-  camera button), 2 "Flip the card and scan the other way", 3 "Done". The current step is bold, past steps dimmed.
+- **SY1** A guided screen around a card: front, this device's animated code; back, this
+  device's camera. Steps, in the order the card faces before any scan: "Scan this code using the
+  other app's camera", "Flip the card", "Scan the other app's code using this camera", "Done"
+  (camera first: the two scans swap). A flip before any scan reorders them; Flip reads "Flip to the
+  camera" or "Flip to this device's code". The current step is bold, steps done are struck
+  through. After the first scan the card flips by itself and Flip goes away: the device that
+  scanned shows its code; the device whose code was read learns it through an own hub (if one is
+  online) and turns to its camera. With an own hub online, the direct connection then syncs both
+  ways and both devices skip to Done after one scan; otherwise the second scan completes it.
   Instructions under the card name the other side's action (link mode: open saymore.fyi on the new
   device, choose "Link to my existing identity on another device"). After both fetches, results list
   Identity, Contacts, Recent conversations, Older conversations, Attachments with ✓ fetched, ✗
   failed, – skipped, and a note on skipped items. A direct connection, when it comes up, carries
-  the rest with a progress bar. A: Flip; Done. Needs a recovery code before linking (RC1).
+  the rest with a progress bar. Errors (a damaged code, no camera access) are notices (F4). A: Flip; Done. Needs a recovery code before linking (RC1).
 
 ## 4. Flows and rules
 

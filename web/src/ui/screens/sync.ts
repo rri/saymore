@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Module ui/screens/sync — the sync screen (UX SY1, D32): a guided, three-step process across two devices around a card with two
-// sides. The front shows this device's animated code (the other device fetches from it); the
-// back is this device's camera (it fetches from the other one). Each side moves data one way;
-// flipping both cards between step 1 and step 2 completes the exchange, and the direct
+// Module ui/screens/sync — the sync screen (UX SY1, D32): a guided process across two devices
+// around a card with two sides. The front shows this device's animated code (the other device
+// fetches from it); the back is this device's camera (it fetches from the other one). Each scan
+// moves data one way; flipping the card between them completes the exchange, and the direct
 // connection that follows carries the rest.
+//
+// Steps: "Scan this code using the other app's camera", "Flip the card", "Scan the other app's
+// code using this camera", "Done", in the order the card faces at the start (a flip before any
+// scan reorders them). A step done is struck through; after the first scan the card flips by
+// itself and the Flip button goes. With an own hub online, the device that scanned tells the
+// other one through it (a signal carrying its WebRTC answer): that device knows its code was
+// read, the direct connection comes up, syncs both ways, and both skip to Done after one scan.
 //
 // The screen lives in its own element, kept across the app's re-renders, so the camera and
 // the animation keep running; ui.ts places it into the page.
@@ -12,9 +19,9 @@ import { decodeQr } from '../../core/wasm.ts';
 import * as A from '../../domain/api.ts';
 import { Direct, type Outcome, RESULT_ITEMS, type Results, apply, open, sealed } from '../../domain/fetch.ts';
 import { app } from '../../domain/state.ts';
-import { esc } from '../../lib/format.ts';
 import { FountainDecoder, FountainEncoder } from '../../media/fountain.ts';
-import { capacity, encodeQrBytes } from '../../media/qr.ts';
+import { capacity, encodeQrBytes, grayFrame } from '../../media/qr.ts';
+import { unhex } from '../../lib/bytes.ts';
 
 /// QR version of each animated frame: 77×77 modules, 520 bytes.
 const FRAME_VERSION = 15;
@@ -28,8 +35,10 @@ const fx = {
   active: false,
   /// The card shows the camera (true) or this device's code (false).
   flipped: false,
-  /// The card started on the camera: this device scans first (step 1 says so).
-  scansFirst: false,
+  /// Which side the steps start from: the side the card faced before any scan.
+  firstSide: 'code' as 'code' | 'camera',
+  /// The other device read this device's code (it said so through a hub, or its code said so).
+  codeRead: false,
   direct: null as Direct | null,
   /// What this device fetched, and what the other device reported fetching.
   mine: null as Results | null,
@@ -74,7 +83,7 @@ export const syncTitle = (): string => (fx.mode === 'link' ? 'Link a new device'
 /// `camera`: start on the camera side (the other device's code was already seen).
 export function startSync(mode: SyncMode, onDone: () => void, camera = false): void {
   stopSync();
-  Object.assign(fx, { mode, active: true, flipped: mode === 'join' || camera, scansFirst: mode === 'join' || camera, direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
+  Object.assign(fx, { mode, active: true, flipped: mode === 'join' || camera, firstSide: mode === 'join' || camera ? 'camera' : 'code', codeRead: false, direct: null, mine: null, theirs: null, error: '', progress: 0, busy: false, encoder: null, onDone, seed: undefined });
   syncElement();
   if (fx.flipped) void startCamera();
   else void prepareCode();
@@ -91,7 +100,15 @@ export function stopSync(): void {
   root = null;
 }
 
-const step = (): number => Math.min(3, 1 + (fx.mine ? 1 : 0) + (fx.theirs ? 1 : 0));
+/// What's done: this device's code read by the other one, the other device's code read here,
+/// and the whole exchange (both ways, or the direct connection finished).
+function progress(): { readMine: boolean; readTheirs: boolean; finished: boolean } {
+  const direct = fx.direct?.state === 'done';
+  const readMine = direct || fx.codeRead || !!fx.theirs;
+  const readTheirs = direct || !!fx.mine;
+  return { readMine, readTheirs, finished: direct || (readMine && readTheirs && fx.direct?.state !== 'open') };
+}
+const anyScan = (): boolean => fx.codeRead || !!fx.mine || !!fx.theirs;
 
 async function act(a: string): Promise<void> {
   if (a === 'flip') return flip(!fx.flipped);
@@ -109,7 +126,8 @@ async function act(a: string): Promise<void> {
 
 async function flip(toCamera: boolean): Promise<void> {
   fx.flipped = toCamera;
-  fx.error = '';
+  // Before any scan, a flip changes where the steps start.
+  if (!anyScan()) fx.firstSide = toCamera ? 'camera' : 'code';
   draw();
   if (toCamera) {
     fx.stopShow?.();
@@ -143,7 +161,8 @@ async function prepareCode(): Promise<void> {
     }
     animate();
   } catch (e) {
-    fx.error = (e as Error).message === 'needs-recovery' ? 'needs-recovery' : (e as Error).message;
+    if ((e as Error).message === 'needs-recovery') fx.error = 'needs-recovery';
+    else A.notify((e as Error).message, 'error');
     draw();
   }
 }
@@ -183,7 +202,7 @@ async function startCamera(): Promise<void> {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
   } catch {
-    fx.error = 'saymore can’t use the camera. Allow camera access for saymore in your browser’s settings, then flip the card again.';
+    A.notify('saymore can’t use the camera. Allow camera access for saymore in your browser’s settings, then flip the card again.', 'error');
     draw();
     return;
   }
@@ -216,10 +235,7 @@ async function startCamera(): Promise<void> {
       canvas.height = h;
     }
     g.drawImage(video, 0, 0, w, h);
-    const rgba = g.getImageData(0, 0, w, h).data;
-    const gray = new Uint8Array(w * h);
-    for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
-    const bytes = decodeQr(gray, w, h);
+    const bytes = decodeQr(grayFrame(g.getImageData(0, 0, w, h).data), w, h);
     if (!bytes || !dec.add(bytes)) return;
     fx.progress = dec.progress;
     const bar = root?.querySelector<HTMLProgressElement>('progress.scan');
@@ -244,7 +260,9 @@ async function received(data: Uint8Array): Promise<void> {
     if (p.meta.offer) {
       fx.direct?.close();
       fx.direct = watch(new Direct());
-      await fx.direct.answer(p.meta.offer);
+      const answer = await fx.direct.answer(p.meta.offer);
+      // With an own hub, the other device needn't scan back: tell it through the hub.
+      void tellScanned(p.meta.from, answer, fx.direct);
     } else if (p.meta.answer && fx.direct?.pc.signalingState === 'have-local-offer') {
       await fx.direct.accept(p.meta.answer);
     }
@@ -262,11 +280,38 @@ async function received(data: Uint8Array): Promise<void> {
     A.changed();
   } catch (e) {
     fx.busy = false;
-    fx.error = (e as Error).message;
+    A.notify((e as Error).message, 'error');
     draw();
     if (fx.flipped) void startCamera();
   }
 }
+
+/// Sends this device's answer to the device whose code it read, through an own hub, once this
+/// device is a member there (a new device joins first). Gives up after a minute: the second
+/// scan still works.
+async function tellScanned(to: string, answer: string, d: Direct): Promise<void> {
+  for (let i = 0; i < 60 && fx.direct === d && d.state !== 'done'; i++) {
+    const hub = A.ownHubs().find((c) => c.member);
+    if (hub && app.convs.has(A.selfConvId())) {
+      A.sendSignal(hub, unhex(to), 'sync-answer', { conv: A.selfConvId(), answer });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+// The device that read this device's code answered through a hub: the code was read; flip to
+// the camera (the second scan, if the direct connection doesn't come up) and connect.
+A.onSignal('sync-answer', async (_c, _from, fromPool, conv, body) => {
+  const d = fx.direct;
+  if (!fx.active || fromPool !== A.myPool() || conv.id !== A.selfConvId() || typeof body.answer !== 'string') return;
+  if (!d || d.pc.signalingState !== 'have-local-offer') return;
+  fx.codeRead = true;
+  await d.accept(body.answer);
+  if (!fx.mine && !fx.flipped) await flip(true);
+  else draw();
+  A.changed();
+});
 
 function watch(d: Direct): Direct {
   d.onChange = () => {
@@ -302,9 +347,13 @@ function results(r: Results): string {
 }
 
 function steps(): string {
-  const now = step();
-  const items = [fx.scansFirst ? 'Scan the code on your other device' : 'Scan this code using the app', 'Flip the card and scan the other way', 'Done'];
-  return `<ol class="steps">${items.map((t, i) => `<li class="${i + 1 < now ? 'past' : i + 1 === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
+  const { readMine, readTheirs, finished } = progress();
+  const mine: [string, boolean] = ['Scan this code using the other app’s camera', readMine];
+  const theirs: [string, boolean] = ['Scan the other app’s code using this camera', readTheirs];
+  const [first, second] = fx.firstSide === 'code' ? [mine, theirs] : [theirs, mine];
+  const items: [string, boolean][] = [first, ['Flip the card', first[1] || second[1]], second, ['Done', false]];
+  const now = finished ? 3 : items.findIndex(([, done]) => !done);
+  return `<ol class="steps">${items.map(([t, done], i) => `<li class="${done ? 'past' : i === now ? 'now' : ''}">${t}</li>`).join('')}</ol>`;
 }
 
 function draw(): void {
@@ -313,7 +362,7 @@ function draw(): void {
   const canvas = root.querySelector('canvas.code');
   const d = fx.direct;
   const transferring = d?.state === 'open';
-  const finished = step() === 3 && !transferring;
+  const { finished } = progress();
   let body: string;
   if (fx.error === 'needs-recovery') {
     body = '<p>Recovery code: <b>not set</b></p><p class="hint">Your identity needs a recovery code before a second device joins.</p>';
@@ -329,7 +378,6 @@ function draw(): void {
         </div></div>
         <p class="say">${say}</p>${fx.flipped ? `<progress class="scan" max="1" value="${fx.progress}"></progress>` : ''}`;
     body = `${steps()}${card}
-      ${fx.error ? `<p class="error">${esc(fx.error)}</p>` : ''}
       ${transferring ? `<p class="say">Syncing older conversations and attachments…</p><progress class="direct" max="1" value="${d!.progress}"></progress>` : ''}
       ${fx.mine ? results(fx.mine) : ''}`;
   }
@@ -337,7 +385,7 @@ function draw(): void {
   const footer =
     fx.error === 'needs-recovery'
       ? '<button class="primary" data-sx="recovery">Generate a recovery code</button>'
-      : `${!finished && !joining ? `<button data-sx="flip">${fx.flipped ? 'Flip to this device’s code' : 'Flip to the camera'}</button>` : ''}${joining ? '' : `<button class="${finished ? 'primary' : ''}" data-sx="done">Done</button>`}`;
+      : `${!finished && !joining && !anyScan() ? `<button data-sx="flip">${fx.flipped ? 'Flip to this device’s code' : 'Flip to the camera'}</button>` : ''}${joining ? '' : `<button class="${finished ? 'primary' : ''}" data-sx="done">Done</button>`}`;
   root.innerHTML = `<div class="body">${body}</div><footer class="actions">${footer}</footer>`;
   // Keep a running camera or animation across redraws.
   const v2 = root.querySelector('video');
