@@ -393,3 +393,11 @@ export function matrixSvg({ modules, size }: { modules: Uint8Array; size: number
   }
   return `<svg class="qr-svg" width="${displayPx}" height="${displayPx}" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="QR Code for sharing saymore"><rect width="${viewSize}" height="${viewSize}" rx="2" fill="#ffffff"/><path d="${path}" fill="#111111"/></svg>`;
 }
+
+/// A camera frame (RGBA) in grayscale for the reader; `invert` reads a light-on-dark code.
+export function grayFrame(rgba: Uint8ClampedArray | Uint8Array, invert = false): Uint8Array {
+  const gray = new Uint8Array(rgba.length >> 2);
+  const flip = invert ? 255 : 0;
+  for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = flip ^ ((rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8);
+  return gray;
+}

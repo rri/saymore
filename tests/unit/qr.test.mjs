@@ -131,3 +131,15 @@ test('a camera frame decodes fast enough for live scanning', () => {
   const miss = (performance.now() - t) / 5;
   assert.ok(hit < 60 && miss < 60, `decode ${hit.toFixed(1)} ms, empty ${miss.toFixed(1)} ms`);
 });
+
+test('a code shown light on dark (a hub’s, in a dark terminal) reads from the inverted frame', () => {
+  const link = new TextEncoder().encode('https://saymore.fyi/#h=' + 'A'.repeat(300));
+  const v = [...Array(20).keys()].map((i) => i + 1).find((v) => Q.capacity(v) >= link.length);
+  const m = Q.encodeQrBytes(link, v);
+  const scale = 4, w = (m.size + 8) * scale;
+  const img = render(m, w, w, (x, y) => [x / scale, y / scale]);
+  const rgba = new Uint8Array(w * w * 4);
+  for (let i = 0; i < img.length; i++) rgba.fill(255 - img[i], i * 4, i * 4 + 3), (rgba[i * 4 + 3] = 255);
+  assert.equal(read(Q.grayFrame(rgba), w, w), null, 'the inverted code shouldn’t read as it is');
+  assert.deepEqual([...read(Q.grayFrame(rgba, true), w, w)], [...link]);
+});

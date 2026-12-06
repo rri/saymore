@@ -34,8 +34,10 @@ Usage:
                                         --new replaces an existing hub with a new one.
   saymore-hub run                          Run the hub (the systemd service does this). It listens
                                         on its UDP port at this computer's public IPv6 addresses.
-  saymore-hub pair                         Print a one-time link (and QR code) that adds this hub
-                                        to your identity pool. Valid for one hour.
+  saymore-hub pair [--yes]                 Print a one-time link (and QR code) that adds this hub
+                                        to your identity pool. Valid for one hour. A hub paired
+                                        with another identity is unpaired first, once confirmed
+                                        (--yes confirms without asking).
   saymore-hub status                       Show the hub's address, port, owner pool and storage.
   saymore-hub set KEY VALUE                Change a setting: retention_days, max_attachment_mb,
                                         upload_mbps, auto_update (on/off), app_url.
@@ -55,7 +57,7 @@ fn main() -> ExitCode {
     let r = match args.first().map(String::as_str) {
         Some("init") => init(&args[1..]),
         Some("run") => run(&args[1..]),
-        Some("pair") => pair(),
+        Some("pair") => pair(&args[1..]),
         Some("status") => status(),
         Some("set") => set(&args[1..]),
         Some("update") => update::run(args.iter().any(|a| a == "--check")),
@@ -175,9 +177,43 @@ pub fn ticket(store: &Store, id: &identity::Identity) -> Ticket {
     }
 }
 
-fn pair() -> Result<(), String> {
+fn pair(args: &[String]) -> Result<(), String> {
+    let yes = args.iter().any(|a| a == "--yes");
     let (dir, store) = open()?;
     let id = identity::load(&dir, &store)?;
+    // Already paired (an identity erased, or another one taking the hub over): unpair first, once
+    // the owner of this computer confirms.
+    if let Some(owner) = store.setting("owner_pool") {
+        println!(
+            "This hub is paired with another identity ({}).",
+            owner.get(..12).unwrap_or(&owner)
+        );
+        println!(
+            "Pairing it with a new identity unpairs it from that one: the devices of that identity\n\
+             and their contacts will no longer reach it through this hub."
+        );
+        if !yes {
+            use std::io::{BufRead, IsTerminal, Write};
+            if !std::io::stdin().is_terminal() {
+                return Err("add --yes to unpair it and pair it again".into());
+            }
+            print!("Unpair it and continue? [y/N] ");
+            let _ = std::io::stdout().flush();
+            let mut answer = String::new();
+            let _ = std::io::stdin().lock().read_line(&mut answer);
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                return Err("nothing changed".into());
+            }
+        }
+        store
+            .db
+            .execute(
+                "DELETE FROM settings WHERE k IN ('owner_pool','pairing_pool')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        println!("Unpaired.\n");
+    }
     let t = ticket(&store, &id);
     if t.rec.addrs.is_empty() {
         return Err("the hub hasn't published its addresses yet; is the service running?".into());
@@ -206,12 +242,20 @@ fn pair() -> Result<(), String> {
     if let Ok(code) =
         qrcode::QrCode::with_error_correction_level(link.as_bytes(), qrcode::EcLevel::L)
     {
-        println!(
-            "{}",
-            code.render::<qrcode::render::unicode::Dense1x2>()
-                .quiet_zone(true)
-                .build()
-        );
+        let art = code
+            .render::<qrcode::render::unicode::Dense1x2>()
+            .quiet_zone(true)
+            .build();
+        // Dark modules are drawn in the text colour: on a dark terminal they'd come out light
+        // (an inverted code many scanners can't read). On a terminal, draw black on white.
+        use std::io::IsTerminal;
+        if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+            for line in art.lines() {
+                println!("\x1b[30;107m{line}\x1b[0m");
+            }
+        } else {
+            println!("{art}");
+        }
     }
     Ok(())
 }

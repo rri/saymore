@@ -7,6 +7,7 @@
 // video keeps running; ui.ts places it into the page.
 
 import { decodeQr } from '../core/wasm.ts';
+import { grayFrame } from './qr.ts';
 import { parseLink } from '../domain/invites.ts';
 
 export interface CameraHandlers {
@@ -69,6 +70,7 @@ export async function startCamera(h: CameraHandlers): Promise<void> {
     for (const t of stream.getTracks()) t.stop();
     video.srcObject = null;
   };
+  let inverted = false;
   const loop = (): void => {
     if (!running) return;
     raf = requestAnimationFrame(loop);
@@ -81,9 +83,8 @@ export async function startCamera(h: CameraHandlers): Promise<void> {
       canvas.height = ht;
     }
     g.drawImage(video, 0, 0, w, ht);
-    const rgba = g.getImageData(0, 0, w, ht).data;
-    const gray = new Uint8Array(w * ht);
-    for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    // Every other frame inverted: a code shown light on dark (a terminal's) reads too.
+    const gray = grayFrame(g.getImageData(0, 0, w, ht).data, (inverted = !inverted));
     const bytes = decodeQr(gray, w, ht);
     if (!bytes) return;
     const link = parseLink(new TextDecoder().decode(bytes));
