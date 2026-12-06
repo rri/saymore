@@ -6,7 +6,8 @@ export default defineConfig({
   timeout: 240_000,
   expect: { timeout: 30_000 },
   fullyParallel: false,
-  workers: 1,
+  // Each file brings its own site and hub (random ports), so files run side by side.
+  workers: Number(process.env.E2E_WORKERS ?? 4),
   reporter: [['list']],
   use: { trace: 'retain-on-failure', actionTimeout: 15_000 },
 });

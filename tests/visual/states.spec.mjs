@@ -11,12 +11,13 @@ import { serveDist, startHub } from '../e2e/harness.mjs';
 import { accept, createIdentity, home, invite, openConv, paste, sendText, settings } from '../e2e/steps.mjs';
 
 const OUT = process.env.SHOTS ?? 'test-results/shots';
-const SCHEME = process.env.SCHEME ?? 'light';
+let SCHEME = 'light';
 const VIEW = { width: 390, height: 844 };
 let site, hub, browsers = [];
 const faults = [];
 
-test.beforeAll(async () => {
+test.beforeAll(async ({}, info) => {
+  SCHEME = info.project.name;
   mkdirSync(join(OUT, SCHEME), { recursive: true });
   site = await serveDist();
   hub = await startHub(site.url, 'visual');

@@ -65,11 +65,15 @@ async function film(page, cam) {
       g.fillRect(0, 0, side, side);
       g.drawImage(src, 20, 20, side - 40, side - 40);
       const rgba = g.getImageData(0, 0, side, side).data;
-      const y = new Array(side * side);
+      // Luma bytes, handed back as base64: plain arrays of numbers took most of the test's time.
+      const y = new Uint8Array(side * side);
       for (let i = 0; i < y.length; i++) y[i] = rgba[i * 4];
-      const key = y.filter((_, i) => i % 7 === 0).join('');
+      let bin = '';
+      for (let i = 0; i < y.length; i += 0x8000) bin += String.fromCharCode(...y.subarray(i, i + 0x8000));
+      const b64 = btoa(bin);
+      const key = b64;
       if (key !== last) {
-        out.push(y);
+        out.push(b64);
         last = key;
       }
       await new Promise((r) => setTimeout(r, 40));
@@ -77,7 +81,8 @@ async function film(page, cam) {
     return out;
   }, SIDE);
   expect(frames.length).toBeGreaterThan(1);
-  writeY4m(cam, frames.flatMap((f) => [f, f, f]));
+  const raw = frames.map((f) => Buffer.from(f, 'base64'));
+  writeY4m(cam, raw.flatMap((f) => [f, f, f]));
 }
 
 test('link a device by camera, fetch back, connect directly, suspend', async () => {

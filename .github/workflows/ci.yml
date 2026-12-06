@@ -131,13 +131,12 @@ jobs:
       - name: Browser tests (Chromium, Firefox, WebKit; flows and the UX spec)
         env:
           SAYMORE_HUB_BIN: ${{ github.workspace }}/hub/saymore-hub-x86_64
-        run: npx playwright test -c tests/e2e --reporter=github,list
+        # Four workers on a four-core runner: each test file has its own site and hub.
+        run: npx playwright test -c tests/e2e --workers=4 --reporter=github,list
       - name: Every screen, light and dark (layout, touch sizes, contrast)
         env:
           SAYMORE_HUB_BIN: ${{ github.workspace }}/hub/saymore-hub-x86_64
-        run: |
-          SCHEME=light npx playwright test -c tests/visual --reporter=github,list
-          SCHEME=dark npx playwright test -c tests/visual --reporter=github,list
+        run: npx playwright test -c tests/visual --reporter=github,list
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
