@@ -66,6 +66,12 @@ pub fn parse(text: &str, key: &[u8; 32]) -> Result<Manifest, String> {
     Ok(m)
 }
 
+/// Whether the release (`version`, binary `hash`) should replace this build (`current`, its own
+/// binary's hash `mine`): a different build, unless it's an older version.
+fn wanted(current: &str, mine: Option<&[u8; 32]>, version: &str, hash: &[u8; 32]) -> bool {
+    mine != Some(hash) && !newer(current, version)
+}
+
 fn newer(a: &str, b: &str) -> bool {
     let p = |s: &str| {
         s.split('.')
@@ -149,11 +155,6 @@ pub fn run(check_only: bool) -> Result<(), String> {
     let text = std::fs::read_to_string(&mpath).map_err(|e| e.to_string())?;
     let m = parse(&text, &key)?;
     let current = env!("CARGO_PKG_VERSION");
-    if !newer(&m.version, current) {
-        println!("up to date ({current})");
-        record(&dir, &format!("checked {current}"));
-        return Ok(());
-    }
     let arch = std::env::consts::ARCH;
     let name = format!("hub/saymore-hub-{arch}");
     let (_, hash, size) = m
@@ -161,8 +162,21 @@ pub fn run(check_only: bool) -> Result<(), String> {
         .iter()
         .find(|f| f.0 == name)
         .ok_or(format!("release {} has no {name}", m.version))?;
+    // Up to date means this very build: a release may keep its version number and still change
+    // the binary. Never go back to an older version.
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mine = std::fs::read(&me).map(|b| blake3(&b)).ok();
+    if !wanted(current, mine.as_ref(), &m.version, hash) {
+        println!("up to date ({current})");
+        record(&dir, &format!("checked {current}"));
+        return Ok(());
+    }
     if check_only {
-        println!("update available: {current} → {}", m.version);
+        println!(
+            "update available: {current} → {} (build {})",
+            m.version,
+            &crate::store::hex(hash)[..12]
+        );
         return Ok(());
     }
     let new = tmp.join("saymore-hub.new");
@@ -185,7 +199,7 @@ pub fn run(check_only: bool) -> Result<(), String> {
     if !ok {
         return Err("the new binary doesn't run here; nothing changed".into());
     }
-    let me: PathBuf = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me: PathBuf = me;
     let _ = std::fs::copy(&me, me.with_extension("prev"));
     // Same filesystem rename, so the swap is atomic.
     let staged = me.with_extension("new");
@@ -203,6 +217,25 @@ pub fn run(check_only: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn a_new_build_of_the_same_version_is_installed() {
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        assert!(!wanted("0.2.0", Some(&a), "0.2.0", &a), "the same build");
+        assert!(
+            wanted("0.2.0", Some(&a), "0.2.0", &b),
+            "same version, new build"
+        );
+        assert!(wanted("0.2.0", Some(&a), "0.3.0", &b), "a newer version");
+        assert!(
+            !wanted("0.3.0", Some(&a), "0.2.0", &b),
+            "never back to an older version"
+        );
+        assert!(
+            wanted("0.2.0", None, "0.2.0", &b),
+            "its own binary unreadable: take the release"
+        );
+    }
 
     #[test]
     fn manifest_signature_is_enforced() {
