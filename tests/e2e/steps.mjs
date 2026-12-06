@@ -8,6 +8,8 @@ export async function home(page) {
   for (let i = 0; !(await page.locator('.home-brand').isVisible()); i++) {
     if (i > 8 || !(await page.locator('[data-action=back]').isVisible())) throw new Error(`no way back to the conversations from: ${await page.locator('h1').allTextContents()}`);
     await page.click('[data-action=back]', { timeout: 10_000 }).catch(async (e) => {
+      // The screen may have closed by itself (its task done) between the look and the click.
+      if (await page.locator('.home-brand').isVisible()) return;
       throw new Error(`${e.message}\n${(await page.locator('#app').innerHTML()).slice(0, 3000)}`);
     });
   }
