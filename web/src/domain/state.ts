@@ -94,6 +94,8 @@ export interface Issued {
   needsReply: boolean;
   bound: string;
   used?: boolean;
+  /// Share this identity's own hub with whoever accepts (round 8).
+  shareHub?: boolean;
 }
 
 type Listener = () => void;

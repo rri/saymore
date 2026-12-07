@@ -38,7 +38,8 @@ test('a contact shares a hub; two people without hubs talk through it', async ()
   await paste(bob, hub.pair());
   await bob.click('[data-action=pair]');
   await expect.poll(() => hub.status()).toContain('owner pool');
-  const link = await invite(bob, 'Alice');
+  // Shared by hand, later, here (the invite's own sharing is the next test).
+  const link = await invite(bob, 'Alice', { share: false });
 
   const alice = await newUser('alice');
   await createIdentity(alice, link, 'Alice');
@@ -90,4 +91,22 @@ test('a contact shares a hub; two people without hubs talk through it', async ()
   await sendText(alice, 'nobody carries this');
   await expect(alice.locator('h1')).toHaveText('Hubs');
   await home(alice);
+});
+
+test('an invite shares the inviter’s hub by default: the new contact can use it at once', async () => {
+  test.setTimeout(180_000);
+  const owner = await newUser('dora');
+  await createIdentity(owner, site.url, 'Dora');
+  await paste(owner, hub.pair(true));
+  await owner.click('[data-action=pair]');
+  await expect(owner.locator('.notice', { hasText: 'Your hub has been paired with your identity.' })).toBeVisible();
+  await owner.click('[data-go=invite]');
+  await expect(owner.locator('input[data-action=invite-share]')).toBeChecked();
+  const link = await invite(owner, 'Erin');
+  const erin = await newUser('erin');
+  await createIdentity(erin, link, 'Erin');
+  await accept(erin, 'Dora');
+  await settings(erin, 'hubs');
+  await expect(erin.locator('.hub')).toContainText('Shared by Dora', { timeout: 60_000 });
+  await expect(erin.locator('.hub')).toContainText('in use', { timeout: 60_000 });
 });

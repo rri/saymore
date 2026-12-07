@@ -19,7 +19,7 @@
 //   from the invite's private note).
 // Tests: tests/unit/domain.test.mjs (parseLink), browser tests.
 
-import { checkInvite, checkReply, redeemToken, replayPool, replyMac, verify } from '../core/wasm.ts';
+import { checkInvite, checkReply, dmId, redeemToken, replayPool, replyMac, verify } from '../core/wasm.ts';
 import { random } from '../crypto/keys.ts';
 import { type Bytes, ZERO32, b64url, hex, unhex } from '../lib/bytes.ts';
 import type { HubConn } from '../net/hubconn.ts';
@@ -31,8 +31,8 @@ import { Role, encodeOp, isActive } from '../proto/pool.ts';
 import * as db from '../store/db.ts';
 import { registerDms, saveContact, unforget } from './convs.ts';
 import { me, myPool, myPub, myState, sign } from './identity.ts';
-import { newOp, ownTickets, setPoolLog } from './pool.ts';
-import { markOwnHub } from './sharing.ts';
+import { newOp, ownTickets, ownedHubs, setPoolLog } from './pool.ts';
+import { markOwnHub, setShareHub } from './sharing.ts';
 import { INVITE_TTL_MS, type Issued, app, changed, emit, notify, on } from './state.ts';
 
 on('load', async () => {
@@ -71,7 +71,8 @@ export async function issueAtHubs(token: Bytes, kind: number, expiry: number, bo
 export const linkBase = (): string => `${location.origin}${location.pathname}`;
 
 /// Makes a contact invite (§9.2). Without a hub, the invite asks for a reply instead.
-export async function createContactInvite(note: string): Promise<string> {
+/// `shareHub`: whoever accepts may use this identity's own hub (D42), shared as soon as they do.
+export async function createContactInvite(note: string, shareHub = false): Promise<string> {
   // A pairing still under way (its screen left early) finishes first.
   await pairing?.catch(() => undefined);
   // A hub that just joined publishes its address a moment later: wait for it rather than make
@@ -85,13 +86,21 @@ export async function createContactInvite(note: string): Promise<string> {
   const needsReply = ownTickets().length === 0;
   if (!needsReply) await issueAtHubs(redeemToken(secret), InviteKind.Contact, expiry, ZERO32);
   const inv = await signedInvite(InviteKind.Contact, secret, expiry, ZERO32, needsReply);
-  app.issued.push({ secret: hex(secret), kind: InviteKind.Contact, note: note.trim(), created: Date.now(), expiry, needsReply, bound: '' });
+  app.issued.push({ secret: hex(secret), kind: InviteKind.Contact, note: note.trim(), created: Date.now(), expiry, needsReply, bound: '', shareHub: shareHub && ownedHubs().length > 0 });
   await saveIssued();
   changed();
   return `${linkBase()}#i=${b64url(encodeInvite(inv))}`;
 }
 
 export { linkUrl, parseLink } from './rules.ts';
+
+/// Shares this identity's hub with a new contact once their conversation exists (it registers
+/// a moment after the invite is redeemed): the hub-grant travels in it.
+async function shareOnceReady(pool: string): Promise<void> {
+  const conv = hex(dmId(unhex(myPool()), unhex(pool)));
+  for (let i = 0; i < 60 && !app.convs.has(conv); i++) await new Promise((r) => setTimeout(r, 1000));
+  await setShareHub(pool, true);
+}
 
 export function inspectInvite(data: Bytes): Invite {
   checkInvite(data);
@@ -203,6 +212,7 @@ handle(F.REDEEMED, async (_c, f, consumed) => {
     const ct = app.contacts.get(pool);
     if (iss.note && (!ct || ct.name === 'New contact')) await saveContact({ pool, name: iss.note, added: ct?.added ?? Date.now() });
     notify(`${iss.note || 'Someone'} accepted your invite.`);
+    if (iss.shareHub) void shareOnceReady(pool);
   } catch {
     /* ignored */
   }

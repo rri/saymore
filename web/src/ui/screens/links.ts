@@ -7,7 +7,7 @@ import { hex } from '../../lib/bytes.ts';
 import { esc } from '../../lib/format.ts';
 import { cameraElement, startCamera, stopCamera, takePhoto } from '../../media/camera.ts';
 import type { Invite } from '../../proto/link.ts';
-import { btn, rerender, slot, val } from '../dom.ts';
+import { btn, checkRow, rerender, slot, val } from '../dom.ts';
 import { frame } from '../frame.ts';
 import { type Screen, close, onEnter, onLeave, pop, push, swap, top } from '../nav.ts';
 import { type Action, guarded, qr, share, sigil } from '../parts.ts';
@@ -22,7 +22,8 @@ export function invite(link?: string): string {
   return frame({
     title: 'Invite someone',
     body: `<label>Who is this for? Only you see this name.<input id="note" placeholder="e.g. Mom"></label>
-      ${A.ownTickets().length ? '' : '<p class="note">You don’t have a hub, so this works only if they have one. Their app will give them a reply to send back to you.</p>'}`,
+      ${A.ownTickets().length ? '' : '<p class="note">You don’t have a hub, so this works only if they have one. Their app will give them a reply to send back to you.</p>'}
+      ${A.ownedHubs().length ? checkRow('Share my hub with them', 'invite-share', true, 'So they get notifications and messages while you’re offline, without a hub of their own') : ''}`,
     footer: btn('Create invite link', 'make-invite', '', 'primary'),
   });
 }
@@ -120,7 +121,11 @@ onLeave((s) => {
 });
 
 export const linkActions: Record<string, Action> = {
-  'make-invite': ({ s }) => guarded(async () => swap(s, { t: 'invite', link: await A.createContactInvite(val('note')) })),
+  'make-invite': ({ s }) =>
+    guarded(async () => {
+      const share = document.querySelector<HTMLInputElement>('input[data-action=invite-share]')?.checked ?? false;
+      swap(s, { t: 'invite', link: await A.createContactInvite(val('note'), share) });
+    }),
   'use-pasted': ({ s }) => {
     const p = A.parseLink(val('pasted'));
     if (!p) return A.notify('That doesn’t look like a saymore link.', 'error');

@@ -34,10 +34,12 @@ export async function paste(page, link) {
 }
 
 /// Creates a contact invite and returns its link.
-export async function invite(page, note) {
+/// An invite link from `page`; `share: false` unticks "Share my hub with them" (on by default).
+export async function invite(page, note, { share = true } = {}) {
   await home(page);
   await page.click('[data-go=invite]');
   await page.fill('#note', note);
+  if (!share && (await page.locator('input[data-action=invite-share]').count())) await page.uncheck('input[data-action=invite-share]');
   await page.click('[data-action=make-invite]');
   const link = await page.locator('#invlink').inputValue();
   await home(page);

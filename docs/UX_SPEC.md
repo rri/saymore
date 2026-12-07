@@ -136,7 +136,10 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 ### 3.3 Invites and links
 
 - **I1 Invite someone.** S: "Who is this for?"; without any hub, the note "You don't have a hub,
-  so this works only if they have one…". A: Create invite link → I2.
+  so this works only if they have one…"; with a hub of your own, "Share my hub with them"
+  (ticked by default; "So they get notifications and messages while you're offline, without a
+  hub of their own"). A: Create invite link → I2. R: once they accept, a shared hub is shared
+  with them at once, and their identity adds it (D42).
 - **I2 Invite link.** S: "Works once and expires in 7 days", the link (read-only), its QR code.
   A: Share… (where the platform shares) and Copy.
 - **I3 Invited.** Opening an invite: the inviter's sigil and "What do you want to call them?". A:
