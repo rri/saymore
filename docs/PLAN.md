@@ -507,3 +507,15 @@ paired with another identity once confirmed, and its QR code scans on dark termi
 shows its states as tags; notifications through Web Push (D51). Known limit: an operation
 appended on a stale head forks the log, and fork choice keeps one branch (a change made within a
 second or two of another device's can be lost; it isn't merged).
+
+**Round 8 (2026-12-07), after a trial with family:** hubs install a new build of the same
+version (the updater compared version numbers only); the hub's call relay is gone: calls are
+direct, 1:1 or a mesh of up to 4, with every step signalled (ring, accept, decline, cancel,
+leave), missed calls, voice calls without a video area, portrait video and sound checked both
+ways; invites opened in Safari on an iPhone hand the link to the Home Screen app (the page had
+lost the link), with "I have an invite link" on the welcome screen and a Paste a link button on
+the list; invites share the inviter's hub by default; setup turns notifications on by default;
+presence shows "Last seen …" instead of "Offline". Known limit: with no relay, a call needs both
+devices to reach each other over IPv6 (no STUN, D3/D4); on an IPv4-only network it ends with
+"The call couldn't connect."
+
