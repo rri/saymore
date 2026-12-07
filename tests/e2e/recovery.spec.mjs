@@ -47,9 +47,12 @@ test('a recovery code change waits for the other device, which approves or rejec
   await expect(alice.locator('[data-action=confirm-recovery]')).toHaveText('Save');
   await alice.locator('input[data-action=recovery-saved]').check();
   await alice.click('[data-action=confirm-recovery]');
-  const { page: alice2, scans } = await cams.link(alice, aliceCam, 'alice2', site.url);
+  const { page: alice2, scans } = await cams.link(alice, aliceCam, 'alice2', site.url, { origin: site.url.replace(/\/$/, '') });
   // SY1: with an own hub online, one scan links the device (the hub carries the rest).
   expect(scans).toBe(1);
+  // W1: linking asked for notifications, and once joined they switched on by themselves.
+  await settings(alice2, 'notifications');
+  await expect(alice2.locator('input[data-action=push-toggle]')).toBeChecked({ timeout: 20_000 });
   for (const [n, p] of [['a1', alice], ['a2', alice2]]) p.on('console', (m) => m.text().startsWith('DBG') && console.log(n, m.text()));
 
   // Approved: Update, the note, "pending 1 approval", then the other device's notice.

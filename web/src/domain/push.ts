@@ -10,8 +10,8 @@
 //   devices that aren't. The message itself reaches the push service still sealed; the service
 //   worker opens it (sw.ts).
 // - Needs a hub of this identity (own or shared) and, on iPhones and iPads, saymore on the home
-//   screen. Setup asks for them by default (round 8): the permission at once, the subscription
-//   as soon as an own hub connects; a refusal leaves them off.
+//   screen. Setup, and linking a device, ask for them by default (round 8): the permission at
+//   once, the subscription as soon as an own hub connects; a refusal leaves them off.
 // Tests: tests/e2e/push.spec.mjs (a stand-in push service), hub push tests (RFC 8291).
 
 import { type Bytes, eq, unb64url, utf8 } from '../lib/bytes.ts';
@@ -123,6 +123,8 @@ const foreground = (c: HubConn): void => {
   if (c.member) c.send({ t: F.FOREGROUND, vals: [onScreen() ? 1 : 0] });
 };
 
+// A device that just joined (linked by camera) has its identity's hubs from now on.
+on('own-pool', () => void completeWanted());
 on('hub-open', (c: HubConn) => {
   foreground(c);
   // An own hub (re)connected: it may have restarted, or be new.

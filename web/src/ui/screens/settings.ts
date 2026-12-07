@@ -50,8 +50,7 @@ export function notifications(): string {
   const lock = A.lockKind() === 'device' ? '<p class="hint">With the device lock on, a notification doesn’t show who wrote or what was said.</p>' : '';
   return frame({
     title: 'Notifications',
-    body: `${checkRow('Notify me on this device', 'push-toggle', A.pushOn(), 'Messages, calls and approvals, while saymore isn’t open')}${why}${lock}
-      <p class="hint">Your hub asks your browser’s push service (Apple, Google or Mozilla) to wake this device. The service learns when, never who or what: the message stays encrypted until this device opens it.</p>`,
+    body: `${checkRow('Notify me on this device', 'push-toggle', A.pushOn(), '<b>Recommended.</b> Required for messages, calls and approvals.')}${why}${lock}`,
   });
 }
 

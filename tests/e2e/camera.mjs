@@ -23,14 +23,26 @@ function writeY4m(path, frames) {
 export function cameras(dir) {
   const browsers = [];
   /// A browser whose camera plays `cam` (a white frame until the test writes one).
-  async function user(name) {
+  /// `notify`: { origin } to allow notifications there, in the full browser (the headless shell
+  /// has none), with a stand-in for the push service (headless browsers can't reach one).
+  async function user(name, notify) {
     const cam = join(dir, `${name}.y4m`);
     writeY4m(cam, [new Uint8Array(SIDE * SIDE).fill(255)]);
     const b = await chromium.launch({
+      ...(notify ? { channel: 'chromium' } : {}),
       args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${cam}`, '--disable-features=WebRtcHideLocalIpsWithMdns'],
     });
     browsers.push(b);
-    const page = await (await b.newContext({ viewport: { width: 420, height: 860 } })).newPage();
+    const ctx = await b.newContext({ viewport: { width: 420, height: 860 } });
+    if (notify) {
+      await ctx.grantPermissions(['notifications'], { origin: notify.origin });
+      await ctx.addInitScript(() => {
+        const b64 = (n, first) => btoa(String.fromCharCode(first, ...Array.from({ length: n - 1 }, (_, i) => (i * 7 + 3) & 0xff))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        PushManager.prototype.getSubscription = async () => null;
+        PushManager.prototype.subscribe = async (o) => ({ endpoint: 'http://127.0.0.1:9/stand-in', options: o, toJSON: () => ({ keys: { p256dh: b64(65, 4), auth: b64(16, 1) } }), unsubscribe: async () => true });
+      });
+    }
+    const page = await ctx.newPage();
     page.on('pageerror', (e) => console.log(`[${name}] page error:`, e.message));
     return { page, cam };
   }
@@ -76,8 +88,8 @@ export function cameras(dir) {
   /// Links a new device `name` to the identity on `old` (whose camera is `oldCam`), which is
   /// showing its link code (Options → Devices → Link a new device), then Done. With an own hub
   /// online one scan suffices; otherwise the old device scans back. `scans`: how many it took.
-  async function link(old, oldCam, name, url) {
-    const { page, cam } = await user(name);
+  async function link(old, oldCam, name, url, notify) {
+    const { page, cam } = await user(name, notify);
     await film(old, cam);
     await page.goto(url);
     await page.click('[data-action=join]');

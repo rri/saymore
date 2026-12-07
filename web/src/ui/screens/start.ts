@@ -130,7 +130,12 @@ export function startActions(afterUnlock: () => Promise<void>): Record<string, A
         await A.createIdentity(val('dname'));
         await afterUnlock();
       }),
-    join: () => guarded(() => A.createDeviceKey()),
+    // Linking this device: like setup, ask for notifications during the tap (they switch on once
+    // the device has joined and its identity's hub connects); not waited for.
+    join: () => {
+      if (A.pushSupported()) void A.askPushAtSetup().catch(() => undefined);
+      return guarded(() => A.createDeviceKey());
+    },
     'cancel-join': () => {
       stopSync();
       return guarded(() => A.cancelJoin());

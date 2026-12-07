@@ -77,7 +77,8 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   device." when opened from an invite. A: "Set up a new identity on this device" (primary) → W2;
   "I have an invite link" (with the link icon; not shown once there is one) reads the clipboard
   (the system asks) or, failing that, shows a box to paste it into and "Use this link"; "Link to
-  my existing identity on another device" → J1.
+  my existing identity on another device" → J1 (asking, during the tap, for the system's permission
+  to notify, as setup does; notifications switch on once the device has joined).
 - **W2 Set up this device.** S: Display name; "Turn on notifications" (ticked; where the browser
   can notify). A: Continue → if ticked, the system's permission is asked at once (not waited for)
   → the identity is created (genesis, device and pool box keys) → H1, then a pending link is
@@ -196,11 +197,11 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   a new device (primary) → recovery code first if none (RC1) → SY1 (link); Sync with another
   device (with two or more devices) → SY1 (sync); Suspend → confirmation with the exact
   consequences → suspended at once; the identity's box key changes (D41).
-- **ST6 Notifications** (round 7). "Notify me on this device" (a checkbox; "Messages, calls
-  and approvals, while saymore isn't open"); turning it on asks the system's permission. Notes,
-  where they apply: no notifications in this browser (on iPhone and iPad, from the home screen
-  only), no hub of your own, and with the device lock on that a notification doesn't show who
-  or what; always, that the push service learns when, never who or what. R: "Notifications are
+- **ST6 Notifications** (round 7). "Notify me on this device" (a checkbox; "**Recommended.**
+  Required for messages, calls and approvals."); turning it on asks the system's permission.
+  Notes, where they apply: no notifications in this browser (on iPhone and iPad, from the home
+  screen only), no hub of your own, and with the device lock on that a notification doesn't
+  show who or what. R: "Notifications are
   on/off for this device."; a refusal (no permission, no hub) is an error notice and the box
   stays as it was.
 - **N1 System notifications.** A message: the contact (or channel) as title, the text as body
