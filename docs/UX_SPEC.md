@@ -75,11 +75,18 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   before the page loads; from the home screen the loader shows at once, without the delay.
 - **W1 Welcome.** S: icon, wordmark, tagline; "You were invited. First, set up saymore on this
   device." when opened from an invite. A: "Set up a new identity on this device" (primary) → W2;
-  "Link to my existing identity on another device" → J1.
+  "I have an invite link" (with the link icon; not shown once there is one) reads the clipboard
+  (the system asks) or, failing that, shows a box to paste it into and "Use this link"; "Link to
+  my existing identity on another device" → J1.
 - **W2 Set up this device.** S: Display name. A: Continue → the identity is created (genesis,
   device and pool box keys) → H1, then a pending link is processed (§4.2). Back → W1.
-- **W3 iOS gate.** On iPhone/iPad outside the Home Screen app, only: how to add saymore to the Home
-  Screen; with a link, "Copy the link".
+- **W3 iOS gate.** On iPhone/iPad outside the Home Screen app (iOS opens every link in Safari; a
+  Home Screen app can't take links over). With a link (an invite, a reply, a pairing link): "You've
+  been invited to saymore", three steps (Copy the link; open saymore from the Home Screen, or add
+  it first; tap "I have an invite link" or the link button to paste it) and "Copy the link"
+  (primary). Without one: how to add saymore to the Home Screen. Elsewhere (Android, desktop), the
+  install manifest asks the installed app to take its links (`launch_handler`, `handle_links`), and
+  a link opened in a tab where saymore already runs is handled there.
 - **W4 Reset.** After a remote wipe: the reason and OK → W1.
 - **W5 Storage unavailable.** When IndexedDB can't open: why, and what to try.
 - **J1 Link this device.** The sync screen (§3.6) in join mode, camera side first, no questions.
@@ -92,7 +99,8 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 ### 3.2 Conversations
 
-- **H1 Conversation list.** Bar: brand; Camera and Options (own sigil) icons. S: one row per
+- **H1 Conversation list.** Bar: brand; Paste a link (link icon) → K3, Camera, and Options (own
+  sigil) icons. S: one row per
   conversation, most recent first: sigil or `#`, title, presence ("Online" / "Offline" for a
   contact, "N online" / "Nobody else online" for a channel, "No hub online" when no hub carries
   it), unread badge, a dot lit when someone is online. Presence: a contact is online when one of

@@ -269,6 +269,9 @@ test('every screen, in one walk', async () => {
   const iphone = await newUser('iphone', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
   await iphone.goto(site.url);
   await shot(iphone, '37-ios-gate');
+  await iphone.goto(await invite(bob, 'Dana'));
+  await expect(iphone.locator('[data-action=copy]')).toBeVisible();
+  await shot(iphone, '37b-ios-invite');
   // Notices (F4): an error, then a question.
   await home(bob);
   await bob.click('[data-go=camera]');

@@ -39,7 +39,7 @@ export function home(): string {
   return frame({
     title: 'saymore',
     head: `<span class="home-brand">${ICON('hi', 32)}${WORDMARK('hw', 92)}</span>`,
-    tools: `<button type="button" class="icon" data-action="go" data-go="camera" aria-label="Camera" title="Camera">${ICONS.camera}</button><button type="button" class="icon me" data-action="go" data-go="settings" aria-label="Options" title="Options">${sigil(A.myPool(), 32)}</button>`,
+    tools: `<button type="button" class="icon" data-action="go" data-go="paste" aria-label="Paste a link" title="Paste a link">${ICONS.link}</button><button type="button" class="icon" data-action="go" data-go="camera" aria-label="Camera" title="Camera">${ICONS.camera}</button><button type="button" class="icon me" data-action="go" data-go="settings" aria-label="Options" title="Options">${sigil(A.myPool(), 32)}</button>`,
     body: rows ? `<nav class="list">${rows}</nav>` : '<div class="empty"><h2>Start by inviting someone</h2></div>',
     footer: `${btn('Invite someone', 'go', 'data-go="invite"', 'primary')}${btn('New channel', 'go', `data-go="channel" ${fewContacts ? 'disabled title="A channel needs at least one contact"' : ''}`)}`,
   });

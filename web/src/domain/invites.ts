@@ -91,7 +91,7 @@ export async function createContactInvite(note: string): Promise<string> {
   return `${linkBase()}#i=${b64url(encodeInvite(inv))}`;
 }
 
-export { parseLink } from './rules.ts';
+export { linkUrl, parseLink } from './rules.ts';
 
 export function inspectInvite(data: Bytes): Invite {
   checkInvite(data);

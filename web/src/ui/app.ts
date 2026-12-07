@@ -197,6 +197,16 @@ export function start(root: HTMLElement): void {
     takeOpening();
   });
   subscribe(takeOpening);
+  // A link opened in a tab where saymore already runs: only the address's fragment changes, so
+  // nothing reloads. Take it out of the address bar (T30) and handle it as at start.
+  addEventListener('hashchange', () => {
+    const link = A.parseLink(location.hash);
+    if (!link) return;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    app.pendingLink = link;
+    if (app.identity?.pool && !A.isLocked()) void processPendingLink();
+    rerender();
+  });
   // The device lock closes the app after a minute out of view (D37).
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {

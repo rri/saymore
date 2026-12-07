@@ -16,7 +16,7 @@
 // - `sameCode(a, b)`: recovery codes compare ignoring case, spaces and dashes (RC1).
 // Tests: tests/unit/domain.test.mjs.
 
-import { type Bytes, unb64url } from '../lib/bytes.ts';
+import { type Bytes, b64url, unb64url } from '../lib/bytes.ts';
 
 export type LinkKind = 'i' | 'r' | 'h';
 
@@ -30,6 +30,9 @@ export function parseLink(text: string): { kind: LinkKind; data: Bytes } | null 
     return null;
   }
 }
+
+/// A link as the address to open it at (the app keeps links out of the address bar).
+export const linkUrl = (base: string, l: { kind: LinkKind; data: Bytes }): string => `${base}#${l.kind}=${b64url(l.data)}`;
 
 export type Status = 'pending' | 'received' | 'hub' | 'delivered' | 'read';
 export const rank = (s: Status): number => ['pending', 'received', 'hub', 'delivered', 'read'].indexOf(s);

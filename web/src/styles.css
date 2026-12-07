@@ -167,6 +167,8 @@ button.row { width: 100%; border: none; border-radius: 0; background: none; text
 .hash { display: block; background: none; padding: 0; font-size: 0.875rem; line-height: 1.6; letter-spacing: 0.02em; }
 .hash b { color: var(--accent); }
 /* A code with its Copy button beside it. */
+/* An icon inside a line of text or a button's label. */
+.inline-icon { width: 1.15em; height: 1.15em; vertical-align: -0.2em; flex: none; }
 .code-row { display: flex; align-items: center; gap: var(--s2); margin: var(--s4) 0; }
 .code-row .code { flex: 1; margin: 0; }
 .code { font-size: 1.125rem; letter-spacing: 0.05em; word-spacing: 0.3em; background: var(--panel); padding: var(--s3) var(--s4); border-radius: var(--r-s); }

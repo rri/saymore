@@ -6,12 +6,12 @@
 import * as A from '../../domain/api.ts';
 import { app } from '../../domain/state.ts';
 import { btn, esc, slot, val } from '../dom.ts';
-import { ICON, LOADER, WORDMARK, notices, single } from '../frame.ts';
+import { ICON, ICONS, LOADER, WORDMARK, notices, single } from '../frame.ts';
 import type { Action } from '../parts.ts';
 import { guarded } from '../parts.ts';
 import { startSync, stopSync, syncActive, syncElement, syncJoining, syncTitle } from './sync.ts';
 
-const state = { step: 'welcome' as 'welcome' | 'create', unlocking: false };
+const state = { step: 'welcome' as 'welcome' | 'create', unlocking: false, pasting: false };
 
 export const isIos = (): boolean => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = (): boolean => matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
@@ -70,22 +70,33 @@ function autoUnlock(afterUnlock: () => Promise<void>): void {
     });
 }
 
+/// W3: Safari on iPhone and iPad. A link always opens here, never in the Home Screen app (iOS
+/// gives web apps no way to take links over), so a link is handed over by copying it.
 function iosGate(): string {
-  const link = location.href.includes('#') ? location.href : '';
+  // The link was taken out of the address bar at once (T30): it's kept in pendingLink.
+  const link = app.pendingLink ? A.linkUrl(location.origin + location.pathname, app.pendingLink) : '';
+  if (link)
+    return single({
+      title: app.pendingLink!.kind === 'h' ? 'A hub pairing link' : 'You’ve been invited to saymore',
+      body: `<p>On iPhone and iPad, links open in Safari, but saymore runs from your Home Screen. Take the link there:</p>
+       <ol><li>Tap <b>Copy the link</b> below.</li>
+       <li>Open <b>saymore</b> from your Home Screen. Don’t have it yet? Tap <b>Share</b> <span aria-hidden="true">↑</span> in Safari’s toolbar, then <b>Add to Home Screen</b>.</li>
+       <li>In saymore, tap <b>I have an invite link</b> (or the link button ${ICONS.link.replace('<svg ', '<svg class="inline-icon" ')} on the conversation list) to paste it.</li></ol>`,
+      footer: btn('Copy the link', 'copy', `data-text="${esc(link)}"`, 'primary'),
+    });
   return single({
     title: 'Add saymore to your Home Screen',
     body: `<p>On iPhone and iPad, saymore keeps your identity only when it runs from your Home Screen. Safari erases websites’ data after a week without use.</p>
-     <ol><li>Tap <b>Share</b> <span aria-hidden="true">↑</span> in Safari’s toolbar.</li><li>Choose <b>Add to Home Screen</b>.</li><li>Open saymore from your Home Screen.</li></ol>
-     ${link ? '<p>You opened a link. Copy it now, then paste it into saymore once it’s open.</p>' : ''}`,
-    footer: link ? btn('Copy the link', 'copy', `data-text="${esc(link)}"`, 'primary') : '',
+     <ol><li>Tap <b>Share</b> <span aria-hidden="true">↑</span> in Safari’s toolbar.</li><li>Choose <b>Add to Home Screen</b>.</li><li>Open saymore from your Home Screen.</li></ol>`,
   });
 }
 
 const welcome = (): string => `<div class="app"><div class="screen welcome">${notices()}
   <main class="body"><div class="brand">${ICON('wi', 96)}${WORDMARK('ww', 168)}</div>
   <p class="tagline">/ stay connected with family and friends /</p>
-  ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}</main>
-  <footer class="actions">${btn('Set up a new identity on this device', 'onb', 'data-step="create"', 'primary')}${btn('Link to my existing identity on another device', 'join')}</footer></div></div>`;
+  ${app.pendingLink ? '<p class="note">You were invited. First, set up saymore on this device.</p>' : ''}
+  ${state.pasting ? `<label>Paste the link<textarea id="pasted-invite" rows="4"></textarea></label>${btn('Use this link', 'use-invite', '', 'primary')}` : ''}</main>
+  <footer class="actions">${btn('Set up a new identity on this device', 'onb', 'data-step="create"', 'primary')}${app.pendingLink ? '' : btn(`${ICONS.link.replace('<svg ', '<svg class="inline-icon" ')} I have an invite link`, 'paste-invite')}${btn('Link to my existing identity on another device', 'join')}</footer></div></div>`;
 
 const setup = (): string =>
   single({
@@ -129,6 +140,29 @@ export function startActions(afterUnlock: () => Promise<void>): Record<string, A
         // Over a running app, everything is connected already.
         if (!running) await afterUnlock();
       }),
+    // W1: an invite brought from Safari (or anywhere) before there is an identity: from the
+    // clipboard when the system allows it, else pasted by hand.
+    'paste-invite': async () => {
+      let text = '';
+      try {
+        text = await navigator.clipboard.readText();
+      } catch {
+        /* not allowed: paste by hand */
+      }
+      const link = A.parseLink(text);
+      if (link) {
+        app.pendingLink = link;
+        state.pasting = false;
+      } else state.pasting = true;
+      A.changed();
+    },
+    'use-invite': () => {
+      const link = A.parseLink(val('pasted-invite'));
+      if (!link) return A.notify('That doesn’t look like a saymore link.', 'error');
+      app.pendingLink = link;
+      state.pasting = false;
+      A.changed();
+    },
     'dismiss-wiped': () => {
       localStorage.removeItem('saymore-wiped');
       A.changed();

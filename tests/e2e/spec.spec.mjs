@@ -75,6 +75,32 @@ test('conformance with the UX spec and threat model', async () => {
     await expect(alice.locator('.conv-item')).toHaveCount(2);
   });
 
+  await rule('W3, W1: on an iPhone an invite opened in Safari is copied to the Home Screen app, which pastes it', async () => {
+    const link = await invite(alice, 'Someone on an iPhone');
+    const b = await chromium.launch();
+    browsers.push(b);
+    const safari = await (await b.newContext({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' })).newPage();
+    await safari.goto(link);
+    await expect(safari.locator('h1')).toHaveText('You’ve been invited to saymore');
+    const copy = safari.locator('[data-action=copy]');
+    await expect(copy).toHaveText('Copy the link');
+    expect(await copy.getAttribute('data-text')).toBe(link);
+    // The Home Screen app: from the clipboard...
+    const ctx = await b.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const app = await ctx.newPage();
+    await app.goto(site.url);
+    await app.evaluate((l) => navigator.clipboard.writeText(l), link);
+    await app.click('[data-action=paste-invite]');
+    await expect(app.locator('.note')).toHaveText('You were invited. First, set up saymore on this device.');
+    // ...or pasted by hand when the clipboard can't be read.
+    const app2 = await (await b.newContext()).newPage();
+    await app2.goto(site.url);
+    await app2.click('[data-action=paste-invite]');
+    await app2.fill('#pasted-invite', link);
+    await app2.click('[data-action=use-invite]');
+    await expect(app2.locator('.note')).toContainText('You were invited');
+  });
+
   await rule('T30: an invite link’s secret leaves the address bar at once', async () => {
     const link = await invite(alice, 'Someone');
     const p = await newUser('fresh');
