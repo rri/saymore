@@ -116,7 +116,9 @@ button.icon:hover:not(:disabled), button.icon:active:not(:disabled) { background
 .bar > .back + .bar-title { padding-inline-start: 0; }
 .bar h1 { line-height: 1.25; }
 .bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.bar-text b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Two lines at most: the name, then the status, each cut short with … rather than wrapping (a
+   third line pushed the name against the top edge on iPhones). */
+.bar-text b, .bar-text .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-brand { display: inline-flex; align-items: center; gap: var(--s2); }
 .body { flex: 1; min-height: 0; overflow: auto; padding: var(--s4); }
 .actions { flex: none; display: grid; gap: var(--s2); padding: var(--s3) var(--s4) calc(var(--s4) + env(safe-area-inset-bottom)); border-top: var(--line-w) solid var(--line); background: var(--bg); }

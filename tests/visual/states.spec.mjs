@@ -58,6 +58,8 @@ async function shot(page, name) {
     for (const el of document.querySelectorAll('#app input:not([type=checkbox]), #app textarea, #app select')) {
       if (parseFloat(getComputedStyle(el).fontSize) < 16) out.push(`text field under 16px: #${el.id} ${getComputedStyle(el).fontSize}`);
     }
+    // The bar holds at most two lines (a title, a status).
+    for (const bar of document.querySelectorAll('#app .bar')) if (bar.getBoundingClientRect().height > 72) out.push(`bar taller than two lines: ${Math.round(bar.getBoundingClientRect().height)}px`);
     if (document.documentElement.scrollWidth > w + 1) out.push(`page scrolls sideways (${document.documentElement.scrollWidth}px)`);
     // P9: every piece of text against its effective background (opaque ancestors).
     const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);

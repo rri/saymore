@@ -21,4 +21,8 @@ test('last seen: just now, minutes, a time today, yesterday, then the date', () 
   const yesterday = new Date(2026, 11, 6, 22, 40).getTime();
   assert.equal(F.lastSeen(yesterday, now), `Last seen yesterday ${F.clock(yesterday)}`);
   assert.equal(F.lastSeen(new Date(2026, 10, 30, 8, 0).getTime(), now), 'Last seen 2026-11-30');
+  // Short, for a conversation's bar.
+  assert.equal(F.lastSeen(today, now, true), `Seen ${F.clock(today)}`);
+  assert.equal(F.lastSeen(yesterday, now, true), 'Seen yesterday');
+  assert.equal(F.lastSeen(now - 5 * 60_000, now, true), 'Seen 5 min ago');
 });

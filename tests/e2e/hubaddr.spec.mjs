@@ -48,7 +48,7 @@ test('contacts learn a hub’s new address from their own hub', async () => {
   await accept(bob.page, 'Alice');
   await openConv(bob.page, 'Alice');
   // Bob's device reaches both hubs.
-  await expect(bob.page.locator('.bar-text .sub')).toContainText('your hub, their hub', { timeout: 60_000 });
+  await expect(bob.page.locator('.bar-text .sub')).toHaveAttribute('title', /your hub, their hub/, { timeout: 60_000 });
 
   // Everyone goes offline; Alice's hub comes back at another address.
   await alice.page.close();
@@ -60,5 +60,5 @@ test('contacts learn a hub’s new address from their own hub', async () => {
   const page = await bob.ctx.newPage();
   await page.goto(site.url);
   await openConv(page, 'Alice');
-  await expect(page.locator('.bar-text .sub')).toContainText('your hub, their hub', { timeout: 60_000 });
+  await expect(page.locator('.bar-text .sub')).toHaveAttribute('title', /your hub, their hub/, { timeout: 60_000 });
 });

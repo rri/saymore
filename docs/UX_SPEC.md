@@ -113,8 +113,11 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   their devices was heard from in the last 2.5 minutes (sealed signals about every minute).
   Empty: "Start by inviting someone". A: a row → C1; "Invite someone" (primary) → I1; "New
   channel" (full width; disabled without a contact, with the reason as its title) → N1.
-- **C1 Conversation.** Bar: sigil, title (ellipsis only when it doesn't fit), presence and "via
-  your hub / their hub", or "No hub online"; Voice call, Video call, Details icons (calls
+- **C1 Conversation.** Bar, two lines at most: sigil, title, and under it presence (or "No hub
+  online"), each one line cut with … only when it doesn't fit, presence in its short form ("Seen
+  14:02", "Seen yesterday", "Seen 5 min ago"); the route ("via your hub / their
+  hub") is the status's title and label, not shown (it made the status wrap to a third line,
+  pressing the name against the top edge on iPhones); Voice call, Video call, Details icons (calls
   disabled when no hub is online). S: messages grouped by day; mine on the right with "Sending…",
   "✓ Sent", "✓✓ Delivered", "✓✓ Read"; others on the left (with the author's name in channels);
   attachments; files on their way out with a progress bar; "X left the channel."; "X named the

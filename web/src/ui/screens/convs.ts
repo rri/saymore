@@ -18,7 +18,7 @@ const convIcon = (c: Conv, px: number): string => (c.kind === 1 ? sigil(c.peer!,
 
 /// H1, C1: whether the other person (or anyone in a channel) is online, or that no hub carries
 /// the conversation now.
-function presenceText(c: Conv): string {
+function presenceText(c: Conv, short = false): string {
   if (!A.convOnline(c)) return 'No hub online';
   if (c.kind === 2) {
     const n = c.members.filter((m) => m !== A.myPool() && !c.left.includes(m) && A.isOnline(m)).length;
@@ -26,7 +26,7 @@ function presenceText(c: Conv): string {
   }
   if (A.convPresent(c)) return 'Online';
   const seen = c.peer ? A.seenAt(c.peer) : undefined;
-  return seen ? lastSeen(seen) : '';
+  return seen ? lastSeen(seen, Date.now(), short) : '';
 }
 
 export function home(): string {
@@ -115,7 +115,10 @@ export function conversation(c: Conv): string {
     })
     .join('');
   const own = new Set(A.ownTickets().map((t) => hex(t.hub)));
-  const via = online ? `${presenceText(c)} · via ${[...new Set(A.convHubs(c).map((h) => (own.has(h.key) ? 'your hub' : 'their hub')))].join(', ')}` : 'No hub online';
+  // The bar shows presence alone (one line; the route made it wrap); the route is in its title.
+  const route = online ? `via ${[...new Set(A.convHubs(c).map((h) => (own.has(h.key) ? 'your hub' : 'their hub')))].join(', ')}` : '';
+  const status = online ? presenceText(c, true) : 'No hub online';
+  const full = [status, route].filter(Boolean).join(' · ');
   const sending = [...app.uploads.values()]
     .filter((u) => u.conv === c.id)
     .map((u) => `<div class="msg mine sending"><p>${esc(u.name)}</p><progress max="${u.total || 1}" value="${u.done}"></progress><span class="meta">Sending…</span></div>`)
@@ -123,7 +126,7 @@ export function conversation(c: Conv): string {
   const callable = online && !left ? '' : 'disabled';
   return frame({
     title: A.convTitle(c),
-    head: `${convIcon(c, 32)}<span class="bar-text"><b>${esc(A.convTitle(c))}</b><span class="sub">${esc(via)}</span></span>`,
+    head: `${convIcon(c, 32)}<span class="bar-text"><b>${esc(A.convTitle(c))}</b><span class="sub" title="${esc(full)}" aria-label="${esc(full)}">${esc(status)}</span></span>`,
     tools: `<button type="button" class="icon" title="Voice call" aria-label="Voice call" data-action="call" data-video="0" ${callable}>${ICONS.phone}</button><button type="button" class="icon" title="Video call" aria-label="Video call" data-action="call" data-video="1" ${callable}>${ICONS.video}</button><button type="button" class="icon" title="Details" aria-label="Details" data-action="go" data-go="info">${ICONS.info}</button>`,
     body: `<div id="messages" class="messages">${rows || sending ? rows + sending : '<p class="hint center">No messages yet.</p>'}</div>`,
     bottom: true,

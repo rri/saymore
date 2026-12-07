@@ -31,14 +31,16 @@ export const esc = (s: string): string => String(s).replace(/[&<>"']/g, (c) => E
 export const utcStamp = (ts: number): string => `${new Date(ts).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
 
 /// When someone was last around (UX H1): "just now", "5 min ago", a time today, "yesterday 14:02",
-/// else the date (P6).
-export function lastSeen(ts: number, now = Date.now()): string {
+/// else the date (P6). `short` (a conversation's bar, beside its buttons): "Seen 14:02", "Seen
+/// yesterday", "Seen 5 min ago".
+export function lastSeen(ts: number, now = Date.now(), short = false): string {
+  const say = short ? 'Seen' : 'Last seen';
   const ago = now - ts;
-  if (ago < 60_000) return 'Last seen just now';
-  if (ago < 3_600_000) return `Last seen ${Math.floor(ago / 60_000)} min ago`;
+  if (ago < 60_000) return `${say} just now`;
+  if (ago < 3_600_000) return `${say} ${Math.floor(ago / 60_000)} min ago`;
   const day = (t: number): string => new Date(t).toDateString();
-  if (day(ts) === day(now)) return `Last seen ${clock(ts)}`;
-  if (day(ts) === day(now - 86_400_000)) return `Last seen yesterday ${clock(ts)}`;
+  if (day(ts) === day(now)) return `${say} ${clock(ts)}`;
+  if (day(ts) === day(now - 86_400_000)) return short ? 'Seen yesterday' : `Last seen yesterday ${clock(ts)}`;
   const d = new Date(ts);
-  return `Last seen ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${say} ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
