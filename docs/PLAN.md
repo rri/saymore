@@ -60,7 +60,7 @@ how the parts work together. In brief:
   Alice's pool                                     Bob's pool
   ┌──────────────────────────────────────┐         ┌────────────────────┐
   │ saymore-hub (daemon, systemd)        │◀─ DTLS ─│ Phone (web app)    │
-  │  one UDP port, ICE-lite, SFU,        │         └────────────────────┘
+  │  one UDP port, ICE-lite, push,       │         └────────────────────┘
   │  store and forward (ciphertext only) │
   │ Phone (web app) ── DTLS ──▶ hub      │   Side channel: invite ──▶ (a reply ◀── only
   │ Laptop (web app) ─ DTLS ──▶ hub      │   when the invitee alone has a hub)
@@ -144,7 +144,7 @@ A hub serves its owner's pool and, as a **shared hub (D42)**, each pool its owne
 For the conversations its pools are in, a hub:
 - **Stores and forwards** messages and attachments, keeping the full history of its pool's conversations. Each hub sets its own retention, and the default is no expiry (D7).
 - **Fans out channel messages** to members' devices that are connected to it.
-- **Forwards call media** as an SFU, for participants connected to it.
+- ~~Forwards call media as an SFU~~ (removed in round 8: calls are direct between devices).
 - **Syncs** with the other participant hubs of the same conversation (D8).
 - **Signals direct paths (D2).** It passes along sealed connection setup between its participants' devices, so two devices can try a direct connection over their IPv6 addresses (no STUN, D4). When a direct path fails, the call goes through its SFU instead, still end-to-end encrypted frame by frame (D46; the relay of D30 was not built, §16).
 - **Enforces the rule:** it accepts and forwards only for conversations its pool is in, and only to and from their participants.
@@ -193,8 +193,7 @@ For the conversations its pools are in, a hub:
 - Uploaded to every participant hub in parallel, and announced once one hub has all of it; recipients download, decrypt and verify on tap. The size limit is D20.
 
 ### 8.4 Calls
-- Media goes device → participant hub (SFU) → devices, or device ↔ device directly when a direct path works (D2). **Every frame is end-to-end encrypted (D46)**: sealed per sender in the browser (encoded transforms), so the SFU forwards frames it can't read; call signals are sealed under the conversation key. A browser that can't encrypt frames doesn't call.
-- The cap comes from the hub's configured upload bandwidth (D21, §16). When a direct path between two devices fails, the call goes through the hub's SFU, where frames stay end-to-end encrypted (D46).
+- Media goes device ↔ device directly (D2); since round 8 there is no hub path for media: 1:1, or a channel mesh of up to 4. **Every frame is end-to-end encrypted** (D46). Hubs pass the sealed call signals only.
 
 ## 9. Onboarding, invites and device linking
 
@@ -363,7 +362,7 @@ All done (§16); kept for the record.
 | D18 | Web bundle budget | No single-file requirement; 80 KB gzip for the first load | **decided: 120 KB gzip, multi-file** |
 | D19 | Code trust | Reproducible builds, signed release manifest, service worker update prompt, hub verifies updates, mirrors | **decided: full set** |
 | D20 | Attachment limit | 100 MB per file, after verified streaming lands | **decided** |
-| D21 | Group call cap | 4 for home hubs, configurable per hub | **decided: adaptive** (the hub measures its upload and sets the cap, lowering quality as people join) |
+| D21 | Group call cap | 4 for home hubs, configurable per hub | **decided: adaptive** (the hub measures its upload and sets the cap, lowering quality as people join) **Superseded in round 8:** no hub carries call media; calls are direct, capped at 4 in a mesh. |
 | D22 | Hub WebRTC stack | `str0m` | **decided: str0m** |
 | D23 | Web bundler | esbuild | **decided** |
 | D24 | Hosted CI | Local script now, hosted later | **decided: GitHub Actions now** |
@@ -372,7 +371,7 @@ All done (§16); kept for the record.
 | D27 | Hub storage | SQLite (statically linked `rusqlite`) plus content-addressed attachment files | **decided** |
 | D28 | Hub packaging | A tarball with the binary, systemd unit and install script; `.deb`/`.rpm` later | **decided** |
 | D29 | Hub updates | `saymore-hub update` on demand, verified against the signed manifest; no automatic updates | **decided: automatic, verified** (a systemd timer) |
-| D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** |
+| D30 | Hub relays encrypted call traffic between participants' devices when a direct path fails (like TURN, but only for its participants) | Yes | **decided: yes** **Superseded in round 8:** no hub carries call media; calls are direct, capped at 4 in a mesh. |
 | D31 | Hub install mode | Root install (dedicated system account, system services), or also a rootless per-user install | **decided: root (sudo) only.** It works unchanged on atomic Fedora (checked on Kinoite 45); a rootless hub would run as the user and is not offered |
 | D32 | Keeping a pool's own devices current without a hub | Fetch by animated QR code, plus a direct local WebRTC connection when a second fetch completes it | **decided:** through own hubs automatically when there are any; otherwise *Fetch from another device* (§9.3). Recent window: 1, 2, 4 weeks or everything (default 2 weeks). Attachments over the code: setting, default off; over the direct connection: always. The result lists Identity, Contacts, Recent conversations, Older conversations and Attachments with a tick or cross per device |
 | D33 | Linking a device with a single fetch | Admit key in the code; the new device adds itself | **decided:** `Admit` (quorum, expiring, needs a recovery key) and `Join` (no op signatures; two head-independent statements) operations, and `pool::merge`, which moves joins onto the preferred branch. Known limit: someone who captures the admit key from the screen before it's used can join instead; they then appear in Devices and can be suspended |

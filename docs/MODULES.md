@@ -44,7 +44,7 @@ cycles at load time.
 | `hub/convs` | 1:1 registration, subscriptions, sealed messages only, rosters, call signals | e2e | T1, T3 |
 | `hub/blobs` | Ciphertext attachments by hash | e2e | T1, T20 |
 | `hub/admin` | The owner's status and settings | e2e | — |
-| `update` | Signed updates | `update::tests` | T36 |
+| `update` | Signed updates: any other build of the release (same version or newer), never an older version | `update::tests` | T36 |
 | `saymore-probe` | Generic reachability probe, /64 only, stateless | probe tests | T35 |
 
 ## Web: layer 0 — pure (`web/src/lib`, `proto`, `crypto`, `media`, `core`, `store`)
@@ -54,7 +54,7 @@ cycles at load time.
 | `lib/bytes` | Hex, base64url, concat, constant-shape `eq`, compare, random | `tests/unit/lib.test.mjs` | — |
 | `lib/codec` | The wire encoding (mirrors `wire`) | `wire.test.mjs` | SPEC §1 |
 | `lib/ip` | RFC 5952 IPv6 text ⇄ bytes | `lib.test.mjs` | — |
-| `lib/format` | Dates (P6), file sizes (C2), plurals, HTML escaping | `lib.test.mjs` | T29 |
+| `lib/format` | Dates (P6), "Last seen …", file sizes (C2), plurals, HTML escaping | `lib.test.mjs`, `format.test.mjs` | T29, H1 |
 | `proto/*` | Records: link, pool, msg, attest, frame; generated frame numbers | `wire.test.mjs` (vectors) | SPEC |
 | `core/wasm` | The Rust core in WASM: every consensus-critical check | `wire.test.mjs`, `qr.test.mjs` | T10, D17 |
 | `crypto/keys` | Device keys, device lock (PRF), recovery codes | `crypto.test.mjs` | D37, D14 |
@@ -72,7 +72,7 @@ cycles at load time.
 |---|---|---|---|
 | `domain/state` | The app's data, change notification, notices, events | `domain.test.mjs` (via rules) | F4 |
 | `domain/rules` | Pure decisions: links, status order, primary hub, stale channel keys, member order, code comparison | `domain.test.mjs` | K3, D42, T6, C4, RC1 |
-| `domain/identity` | Load, create, join (and cancel), unlock, names, preferences, wipe | e2e | W1–W5, J1, L1 |
+| `domain/identity` | Load, create, join (and cancel), unlock, the lock after a minute away, names, preferences, wipe | e2e, e2e `lock` | W1–W5, J1, L1 |
 | `domain/pool` | Logs, operations, proposals, suspension, recovery, linking, tickets, signing out | core tests, e2e `fetch` | R5, R6, D44 |
 | `domain/recovery` | Recovery code changes: proposing, votes, quorum, outcomes, expiry | core pool tests, e2e `recovery` | RC1, D14 |
 | `domain/keyring` | Box keys, conversation keys, sealing and opening, call keys | `crypto.test.mjs`, e2e | D41, T5, T6, R8 |
@@ -82,7 +82,7 @@ cycles at load time.
 | `domain/sharing` | Shared hubs: grants, adoption, switching off | e2e `share` | D42, R4 |
 | `domain/signals` | Sealed device-to-device signals through a hub, dispatched by kind | e2e `flow`, `spec` | D46, T3 |
 | `domain/push` | Notifications on this device: permission, VAPID key, subscription to own hubs, on-screen state | e2e `push` | ST6, N1, D51 |
-| `domain/presence` | "here" signals about every minute; online for 2.5 minutes after one | e2e `spec` | H1, C1, T25 |
+| `domain/presence` | "here" signals about every minute; online for 2.5 minutes after one, else last seen (kept) | e2e `spec`, `format.test.mjs` | H1, C1, T25 |
 | `domain/calls` | Calls: direct only (1:1, or a mesh of up to 4); ring, cancel, decline, missed calls; sealed signals and frames | e2e `flow`, `spec` | CA1–CA4, T2, T3 |
 | `domain/api` | The domain as one namespace for the interface; loads every module so its handlers register | — | — |
 | `domain/fetch` | Device-to-device payloads and the direct connection | e2e `fetch` | D32, D33 |
@@ -99,11 +99,11 @@ cycles at load time.
 | `ui/history` | The system Back and Forward (browser, Android, iOS swipes): Back presses the screen's Back, Forward reopens what it left | e2e `back` | P4 |
 | `ui/frame` | Bar, notices (results, errors, questions, states), icons, brand | e2e `spec`, visual | F1–F5, CA2 |
 | `ui/parts` | Hash rows, QR, share, guarded actions | visual | C3, P10 |
-| `ui/screens/start` | Opening, storage, reset, iOS gate, welcome, setup, join, lock | e2e, visual | W1–W5, J1, L1 |
+| `ui/screens/start` | Opening, storage, reset, iOS gate (handing a link to the Home Screen app), welcome (pasting an invite), setup (notifications), join, lock | e2e `spec`, `back`, visual | W1–W5, J1, L0, L1 |
 | `ui/screens/convs` | List, conversation, details, new channel, call screen | e2e, visual | H1, C1–C4, N1, CA3 |
 | `ui/screens/links` | Invites, replies, camera, photos, paste, pairing | e2e, visual | I1–I4, K1–K3, PA1 |
 | `ui/screens/settings` | Options (with Sign out), profile, security, recovery, devices, preferences, hubs, settle | e2e, visual | ST1–ST5, RC1, HB1, RS1 |
-| `ui/screens/sync` | The guided sync card | e2e `fetch`, visual | SY1 |
+| `ui/screens/sync` | The guided sync card: steps that follow the card, one scan with an own hub | e2e `fetch`, `recovery`, visual | SY1 |
 | `ui/app` | Which screen, actions, after-render work, the persistent file input | e2e | — |
 | `styles.css` | The look | visual (layout, touch sizes, contrast light and dark) | P1, P2, P9, F5 |
 | `web/public` | The page with its loader, the install manifest, home-screen icons and iOS launch images (`scripts/gen-icons.mjs`) | unit `icons` | — |

@@ -3,10 +3,10 @@
 //
 // Spec:
 // - `frame(parts)`: bar (Back unless at the bottom or a one-off screen, title or custom head,
-//   tool icons), banners, the body, the footer of actions.
+//   tool icons), the notices, the body, the footer of actions.
 // - States shown as notices, in order (F2): joining, suspended (Contest), dispute (Settle), proposals (Approve /
 //   Ignore), the update offer (F3, on every screen), incoming calls (CA2: "<name> is calling",
-//   plus "in <channel>" for channels; Join / Dismiss).
+//   plus "in <channel>" for channels; Join / Decline).
 // - Notices (F4): one card style in one place under the bar: results (6 s), errors (a red mark,
 //   until dismissed), questions (until answered), and the states above.
 // - Icons are inline SVG at one size; brand marks are inline (no extra requests).

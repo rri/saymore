@@ -137,11 +137,12 @@ test('README screenshots', async () => {
   await alice.click('[data-action=call][data-video="1"]');
   await expect(bob.locator('.notice.ring')).toBeVisible();
   await bob.click('[data-action=join-call]');
-  await expect(alice.locator('.call-bar')).toBeVisible();
+  await expect(alice.locator('.call-time')).toBeVisible({ timeout: 30_000 });
   await alice.waitForTimeout(3000);
   await shot(alice, 'call');
+  // Hanging up ends it for both.
   await alice.click('[data-action=hangup]');
-  await bob.click('[data-action=hangup]');
+  await expect(bob.locator('.call')).toHaveCount(0, { timeout: 10_000 });
 
   // An invite, shown with the real address rather than the test server's.
   await inviteLink(alice, 'Dana');

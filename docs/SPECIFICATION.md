@@ -245,10 +245,10 @@ are probed (403 otherwise); a few requests per /64 per minute (429). Nothing is 
 Data-channel frames are `type:u8 count (0 u64 | 1 bytes)*` (not signed; signed records travel
 inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Device → hub: `HELLO`,
 `REDEEM`, `OPS`, `PROPOSE`, `SUB`, `MSG`, `BLOB_PUT`, `BLOB_GET`, `SIGNAL`, `ROSTER`, `ISSUE`,
-`PAIR`, `ADMIN`, `CALL_JOIN`, `CALL_LEAVE`, `CALL_ANSWER`, `PING`, `DM`, `GRANT`, `PUSH_SUB`,
+`PAIR`, `ADMIN`, `PING`, `DM`, `GRANT`, `PUSH_SUB`,
 `FOREGROUND`. Hub → device: `WELCOME`,
 `ERROR`, `MSG_AT` (with a per-conversation cursor), `SYNCED`, `OPS_AT`, `PROPOSAL`, `BLOB_DATA`,
-`SIGNAL_FROM`, `CONV`, `REDEEMED`, `ADMIN_STATE`, `CALL_SDP`, `CALL_STATE`, `PONG`.
+`SIGNAL_FROM`, `CONV`, `REDEEMED`, `ADMIN_STATE`, `PONG`.
 
 - **Replication:** a device hands each message to the conversation's other participant hubs that
   don't have it; hubs dedupe by message id.

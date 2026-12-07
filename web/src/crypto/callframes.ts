@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Module crypto/callframes — call media encryption (D46): every audio and video frame is sealed on the sending device, so
-// a hub's SFU forwards frames it can't read.
+// Module crypto/callframes — call media encryption (D46): every audio and video frame is sealed on the sending device,
+// beyond the transport's own encryption, so only the call's participants can read it.
 //
 // Each sending device has its own frame key, derived from the conversation key and its device
 // key: HKDF-SHA-256(conversation key, salt = conversation id, info = "saymore/call/1" ‖ device key).
 // Every participant already holds the conversation key, so nothing is distributed.
 //
 // A sealed frame is: clear prefix ‖ AES-256-GCM ciphertext and tag ‖ trailer, where
-// - the clear prefix is the codec's own header, which the SFU and the receiving browser read:
+// - the clear prefix is the codec's own header, which the browsers' packetizers read:
 //   10 bytes of a VP8 key frame, 3 of a delta frame, 1 of an Opus frame;
 // - the trailer is key id[8] ‖ sender tag[4] ‖ counter[8] (20 bytes): which conversation key,
 //   which device (the first 4 bytes of its key), and a per-sender counter;
@@ -69,7 +69,7 @@ export async function frameKey(convKey: Uint8Array, conv: Uint8Array, device: Ui
   return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: conv.slice().buffer as ArrayBuffer, info }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
-/// How many leading bytes stay readable: the codec header the SFU and decoder need.
+/// How many leading bytes stay readable: the codec header the packetizer and decoder need.
 export function clearBytes(kind: 'audio' | 'video', type: string | undefined, length: number): number {
   const n = kind === 'audio' ? 1 : type === 'key' ? 10 : 3;
   return Math.min(n, length);

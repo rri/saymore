@@ -203,7 +203,7 @@ Modules don't import each other in cycles at load time. They meet in two places 
   without the module that caused it knowing.
 - **`net/router`** is a leaf registry from frame type to handler. Each module registers its
   own frames (`convs` takes `MSG_AT`, `CONV` and `SYNCED`, `pool` takes `OPS_AT` and
-  `PROPOSAL`, `signals` takes `SIGNAL_FROM`, `calls` takes `CALL_SDP` and `CALL_STATE`, and so
+  `PROPOSAL`, `signals` takes `SIGNAL_FROM`, `calls` takes its call signals, and so
   on), and `net/hubs` dispatches every incoming frame through it.
 
 **Layer 2, interface.** `ui/app` decides which screen to show and handles actions (elements
@@ -319,5 +319,5 @@ compromised web server, can't serve them code that wasn't signed.
 | Core | Every pool rule, message and record; golden vectors | `crates/saymore-core/src/tests` |
 | Hub | Store, limits, updates | `cargo test -p saymore-hub` |
 | Web modules | Encoding against the vectors, crypto, call frames, QR and fountain codes, rules | `tests/unit` (`npm test`) |
-| End to end | Real browsers (Chromium, Firefox, WebKit) against a real hub: the whole flow, fetching by camera, shared hubs, address changes, verified releases, and a walk citing every UX and threat-model rule | `tests/e2e` |
+| End to end | Real browsers (Chromium, Firefox, WebKit) against a real hub: the whole flow (calls with sound and video both ways, ringing, declined and missed calls, a channel mesh), linking and fetching by camera, shared hubs (and sharing at invite), recovery code changes across two devices, notifications through a stand-in push service, the device lock, Back and Forward, re-pairing a hub, address changes, verified releases, and a walk citing every UX and threat-model rule | `tests/e2e` |
 | Visual | Every screen in light and dark: layout, touch sizes, contrast | `tests/visual` |

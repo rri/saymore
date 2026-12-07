@@ -251,6 +251,10 @@ img.photo { display: block; width: 100%; max-height: 40vh; object-fit: contain; 
 .call-bar { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); padding: var(--s4); }
 .call-bar button { background: rgba(255, 255, 255, 0.14); color: #fff; border: none; }
 .call-bar button.danger { background: var(--danger); color: #fff; }
+/* Scrims, so the name, time and buttons read over any picture. */
+.call.video::before, .call.video::after { content: ''; position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; }
+.call.video::before { top: 0; height: 9rem; background: linear-gradient(rgba(0, 0, 0, 0.6), transparent); }
+.call.video::after { bottom: 0; height: 8rem; background: linear-gradient(transparent, rgba(0, 0, 0, 0.6)); }
 .call.video .call-bar { position: absolute; left: 0; right: 0; bottom: env(safe-area-inset-bottom); z-index: 2; }
 .event.missed { color: var(--danger); }
 @media (prefers-color-scheme: dark) { .call-bar .danger { background: #d93636; } }

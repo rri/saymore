@@ -15,9 +15,10 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
 - **Devices** run saymore in the browser, as an installable web app from https://saymore.fyi (or
   any mirror serving the same signed release), the same on phones and computers.
 - **Hubs** are a small static Linux daemon (`saymore-hub`) on an always-on machine. A hub makes
-  its owner reachable, keeps their conversations while their devices are offline, and carries
-  calls. It stores only what it can't read: every message, file and call frame is end-to-end
-  encrypted.
+  its owner reachable, keeps their conversations while their devices are offline, wakes their
+  phones with notifications, and helps calls connect; the calls themselves go device to device.
+  It stores only what it can't read: every message, file and call frame is end-to-end encrypted.
+  Inviting someone can share your hub with them, so they need no hub of their own.
 - **The hub rule:** a conversation travels only through hubs belonging to its participants.
   Nobody else's server is ever on the path: no relays, no STUN/TURN servers, no DNS.
 - **Identity** is a pool of device keys with quorum-signed changes. Keys never expire, a lost
@@ -32,7 +33,7 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
   </picture>&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-home-dark.png">
-    <img src="docs/screenshots/mobile-home-light.png" width="200" alt="Home: a channel and two contacts, each with a dot showing they are online">
+    <img src="docs/screenshots/mobile-home-light.png" width="200" alt="Home: a channel and two contacts, each with a dot showing they are online; Paste a link, camera and options at the top">
   </picture>&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-conversation-dark.png">
@@ -49,7 +50,7 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-call-dark.png">
-    <img src="docs/screenshots/mobile-call-light.png" width="200" alt="A video call: the other person full screen, your own camera in the corner, marked direct and encrypted">
+    <img src="docs/screenshots/mobile-call-light.png" width="200" alt="A video call: the other person full screen, your own camera in the corner, the time and encrypted at the top, Mute and Hang up below">
   </picture>&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-invite-dark.png">
@@ -57,7 +58,7 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
   </picture>&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-options-dark.png">
-    <img src="docs/screenshots/mobile-options-light.png" width="200" alt="Options: profile, security, devices, sync preferences, hubs, and sign out">
+    <img src="docs/screenshots/mobile-options-light.png" width="200" alt="Options: profile, security, devices, notifications, sync preferences, hubs, and sign out">
   </picture>
   <br>
   <sub>A video call (end-to-end encrypted, direct when it can be), an invite to send through any messenger, and Options.</sub>
@@ -81,7 +82,7 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
 |---|---|
 | `crates/saymore-core` | The protocol: wire encoding, identity pools, messages, rosters, invites, attestation, frames (`no_std`) |
 | `crates/saymore-wasm` | The core for browsers: BLAKE3, strict Ed25519 verification, validation |
-| `crates/saymore-hub` | The hub daemon: WebRTC (str0m, ICE-lite on one UDP port), SQLite, SFU, setup checks, signed updates |
+| `crates/saymore-hub` | The hub daemon: WebRTC (str0m, ICE-lite on one UDP port), SQLite, Web Push, setup checks, signed updates |
 | `web/` | The web app (TypeScript, no framework) and its service worker |
 | `deploy/hub` | systemd units and installer shipped with the hub |
 | `deploy/site` | How saymore.fyi is served and deployed |

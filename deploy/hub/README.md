@@ -1,7 +1,8 @@
 # saymore hub
 
 The hub is an always-on Linux daemon that makes your identity reachable, keeps your
-conversations while your devices are offline, and carries calls (docs/PLAN.md §6).
+conversations while your devices are offline, wakes them with notifications, and passes the
+signals that let calls connect; calls themselves go device to device (docs/PLAN.md §6).
 
 ## What a hub needs
 

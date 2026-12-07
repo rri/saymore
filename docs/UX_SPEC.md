@@ -45,7 +45,7 @@ SPECIFICATION.md, threats in THREAT_MODEL.md, decisions (Dn) in PLAN.md.
   conversation's contact and status), then icon tools.
 - **F2 States that need the user** are notices (F4), first, in this order: joining, suspended
   (with Contest), dispute (with Settle), each pending proposal (with Approve / Ignore), incoming
-  calls (with Join / Dismiss), the update offer (with Update). They stay while they apply.
+  calls (with Join / Decline), the update offer (with Update). They stay while they apply.
 - **F3 The update offer** appears on every screen, including welcome and lock, whenever a newer
   verified release is waiting; Update activates it and reloads.
 - **F4 Notices: one card, one place.** Every notice is a card in one stack under the bar (over
@@ -215,7 +215,7 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   Everything; "Limit data transferred on low-bandwidth connections" (default on).
 - **HB1 Hubs.** S: every hub in the order added: "Your hub" or "Shared by <name>", status "in
   use" / "connecting" / "standby" / "not used", address and port; own hubs: Details (version,
-  reachability, storage, call cap, history days) and Remove; shared hubs: "Use this hub" switch
+  reachability, storage, history days) and Remove; shared hubs: "Use this hub" switch
   with its note (switching it on again works). Without a hub of one's own (shared ones or none):
   the HUB_NEEDED paragraph, "Install a hub" with the two commands, and Download for x86-64
   (primary) / ARM64; with one, none of that.
