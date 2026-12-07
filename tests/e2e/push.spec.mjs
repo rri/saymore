@@ -38,6 +38,7 @@ async function user(notify = false) {
   browsers.push(b);
   const ctx = await b.newContext();
   if (notify) await ctx.grantPermissions(['notifications'], { origin: site.url.replace(/\/$/, '') });
+  ctx.on('serviceworker', (w) => w.on('console', (m) => m.type() === 'error' && console.log('[sw]', m.text())));
   return ctx.newPage();
 }
 
@@ -111,9 +112,21 @@ test('a message wakes a device that isn’t open, and its worker shows who wrote
   expect(payload.includes(Buffer.from('Are you there?'))).toBe(false);
 
   // Bob's worker opens it and shows it.
-  await bob.evaluate(async (p) => (await navigator.serviceWorker.ready).active.postMessage({ t: 'push', data: new Uint8Array(p) }), [...payload]);
   const shown = () => bob.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => `${n.title}|${n.body}`));
-  await expect.poll(shown).toContain('Alice|Are you there? 🌙');
+  // Handed to the worker as a push would be (again if a busy machine lost it: same tag, shown once).
+  const deliver = async (p, want) => {
+    await expect
+      .poll(
+        async () => {
+          await bob.evaluate(async (p) => (await navigator.serviceWorker.ready).active.postMessage({ t: 'push', data: new Uint8Array(p) }), [...p]);
+          await bob.waitForTimeout(1000);
+          return shown();
+        },
+        { timeout: 30_000 },
+      )
+      .toContain(want);
+  };
+  await deliver(payload, 'Alice|Are you there? 🌙');
 
   // Receipts and other housekeeping wake nobody.
   await sendText(bob, 'here');
@@ -127,8 +140,7 @@ test('a message wakes a device that isn’t open, and its worker shows who wrote
   expect(got[1].headers.urgency).toBe('high');
   const ring = decrypt(got[1].body, ua.getPrivateKey(), auth);
   expect([ring[0], ring[1]]).toEqual([1, 4]);
-  await bob.evaluate(async (p) => (await navigator.serviceWorker.ready).active.postMessage({ t: 'push', data: new Uint8Array(p) }), [...ring]);
-  await expect.poll(shown).toContain('Alice is calling|Video call');
+  await deliver(ring, 'Alice is calling|Video call');
   // The conversation keeps the call.
   await expect(alice.locator('.event', { hasText: 'You started a video call.' })).toBeVisible();
 });

@@ -78,8 +78,11 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
   "I have an invite link" (with the link icon; not shown once there is one) reads the clipboard
   (the system asks) or, failing that, shows a box to paste it into and "Use this link"; "Link to
   my existing identity on another device" → J1.
-- **W2 Set up this device.** S: Display name. A: Continue → the identity is created (genesis,
-  device and pool box keys) → H1, then a pending link is processed (§4.2). Back → W1.
+- **W2 Set up this device.** S: Display name; "Turn on notifications" (ticked; where the browser
+  can notify). A: Continue → if ticked, the system's permission is asked at once (not waited for)
+  → the identity is created (genesis, device and pool box keys) → H1, then a pending link is
+  processed (§4.2). Notifications switch on by themselves once permission is given and a hub of
+  this identity (own or shared) connects; a refusal leaves them off (ST6). Back → W1.
 - **W3 iOS gate.** On iPhone/iPad outside the Home Screen app (iOS opens every link in Safari; a
   Home Screen app can't take links over). With a link (an invite, a reply, a pairing link): "You've
   been invited to saymore", three steps (Copy the link; open saymore from the Home Screen, or add

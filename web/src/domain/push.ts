@@ -10,7 +10,8 @@
 //   devices that aren't. The message itself reaches the push service still sealed; the service
 //   worker opens it (sw.ts).
 // - Needs a hub of this identity (own or shared) and, on iPhones and iPads, saymore on the home
-//   screen.
+//   screen. Setup asks for them by default (round 8): the permission at once, the subscription
+//   as soon as an own hub connects; a refusal leaves them off.
 // Tests: tests/e2e/push.spec.mjs (a stand-in push service), hub push tests (RFC 8291).
 
 import { type Bytes, eq, unb64url, utf8 } from '../lib/bytes.ts';
@@ -36,9 +37,31 @@ let state: PushState | null = null;
 export const pushSupported = (): boolean => 'serviceWorker' in navigator && 'PushManager' in globalThis && 'Notification' in globalThis;
 export const pushOn = (): boolean => !!state?.on;
 
+/// Asked for at setup (round 8): switched on once permission is given and an own hub exists.
+let wanted = false;
+
 on('load', async () => {
   state = (await db.get<PushState>('kv', 'push')) ?? null;
+  wanted = (await db.get<boolean>('kv', 'push-wanted')) ?? false;
 });
+
+/// At setup, with the user's tap: asks the system's permission (iOS asks only during a tap). A
+/// refusal leaves notifications off until turned on in Options.
+export async function askPushAtSetup(): Promise<void> {
+  if (!pushSupported()) return;
+  wanted = (await Notification.requestPermission()) === 'granted';
+  await db.put('kv', 'push-wanted', wanted);
+}
+
+/// Finishes what setup asked for, once there's a hub to give the subscription to.
+async function completeWanted(): Promise<void> {
+  if (!wanted || state?.on || !pushSupported() || Notification.permission !== 'granted' || !ownTickets().length) return;
+  try {
+    await enablePush();
+  } catch {
+    /* tried again at the next hub connection */
+  }
+}
 
 async function vapidKeys(): Promise<{ d: Bytes; pub: Bytes }> {
   if (state?.vapid?.length === 32) return { d: state.vapid, pub: state.vapidPub };
@@ -81,6 +104,8 @@ export async function disablePush(): Promise<void> {
     /* already gone */
   }
   if (state) state = { ...state, on: false };
+  wanted = false;
+  await db.put('kv', 'push-wanted', false);
   await db.put('kv', 'push', state);
   for (const c of ownHubs()) give(c);
   changed();
@@ -101,7 +126,8 @@ const foreground = (c: HubConn): void => {
 on('hub-open', (c: HubConn) => {
   foreground(c);
   // An own hub (re)connected: it may have restarted, or be new.
-  if (state && ownHubs().includes(c)) give(c);
+  if (state?.on && ownHubs().includes(c)) give(c);
+  else void completeWanted();
 });
 document.addEventListener('visibilitychange', () => {
   for (const c of app.hubs.values()) if (c.state === 'open') foreground(c);

@@ -5,13 +5,13 @@
 
 import * as A from '../../domain/api.ts';
 import { app } from '../../domain/state.ts';
-import { btn, esc, slot, val } from '../dom.ts';
+import { btn, checkRow, esc, slot, val } from '../dom.ts';
 import { ICON, ICONS, LOADER, WORDMARK, notices, single } from '../frame.ts';
 import type { Action } from '../parts.ts';
 import { guarded } from '../parts.ts';
 import { startSync, stopSync, syncActive, syncElement, syncJoining, syncTitle } from './sync.ts';
 
-const state = { step: 'welcome' as 'welcome' | 'create', unlocking: false, pasting: false };
+const state = { step: 'welcome' as 'welcome' | 'create', unlocking: false, pasting: false, notify: true };
 
 export const isIos = (): boolean => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = (): boolean => matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
@@ -102,7 +102,7 @@ const setup = (): string =>
   single({
     title: 'Set up this device',
     back: 'data-action="onb" data-step="welcome"',
-    body: '<label>Display name<input id="dname" autocomplete="name"></label>',
+    body: `<label>Display name<input id="dname" autocomplete="name"></label>${A.pushSupported() ? checkRow('Turn on notifications', 'setup-push', state.notify, 'For messages and calls while saymore isn’t open') : ''}`,
     footer: btn('Continue', 'create-setup', '', 'primary'),
   });
 
@@ -119,8 +119,14 @@ export function startActions(afterUnlock: () => Promise<void>): Record<string, A
       state.step = d.step as typeof state.step;
       A.changed();
     },
+    'setup-push': ({ el }) => {
+      state.notify = (el as HTMLInputElement).checked;
+    },
     'create-setup': () =>
       guarded(async () => {
+        // First, while the tap still counts: ask the system's permission for notifications. Not
+        // waited for: a prompt left unanswered mustn't hold up the setup.
+        if (state.notify && A.pushSupported()) void A.askPushAtSetup().catch(() => undefined);
         await A.createIdentity(val('dname'));
         await afterUnlock();
       }),
