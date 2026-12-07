@@ -104,8 +104,10 @@ Each screen lists what it shows (S), what the user can do (A) and what follows (
 
 - **H1 Conversation list.** Bar: brand; Paste a link (link icon) → K3, Camera, and Options (own
   sigil) icons. S: one row per
-  conversation, most recent first: sigil or `#`, title, presence ("Online" / "Offline" for a
-  contact, "N online" / "Nobody else online" for a channel, "No hub online" when no hub carries
+  conversation, most recent first: sigil or `#`, title, presence (for a
+  contact "Online" while their app is open, otherwise "Last seen just now / N min ago / 14:02 /
+  yesterday 14:02 / 2026-11-30" from when they were last heard from or last wrote, nothing if
+  never; "N online" for a channel, nothing when nobody else is; "No hub online" when no hub carries
   it), unread badge, a dot lit when someone is online. Presence: a contact is online when one of
   their devices was heard from in the last 2.5 minutes (sealed signals about every minute).
   Empty: "Start by inviting someone". A: a row → C1; "Invite someone" (primary) → I1; "New

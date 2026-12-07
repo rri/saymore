@@ -7,7 +7,7 @@ import type { Conv, Msg } from '../../domain/state.ts';
 import { app } from '../../domain/state.ts';
 import { MIN_CHANNEL_CONTACTS, memberOrder } from '../../domain/rules.ts';
 import { hex, unhex } from '../../lib/bytes.ts';
-import { clock, dayLabel, esc, fileSize } from '../../lib/format.ts';
+import { clock, dayLabel, esc, fileSize, lastSeen } from '../../lib/format.ts';
 import type { Invite } from '../../proto/link.ts';
 import { btn, checkRow, val } from '../dom.ts';
 import { ICON, ICONS, WORDMARK, frame } from '../frame.ts';
@@ -22,9 +22,11 @@ function presenceText(c: Conv): string {
   if (!A.convOnline(c)) return 'No hub online';
   if (c.kind === 2) {
     const n = c.members.filter((m) => m !== A.myPool() && !c.left.includes(m) && A.isOnline(m)).length;
-    return n ? `${n} online` : 'Nobody else online';
+    return n ? `${n} online` : '';
   }
-  return A.convPresent(c) ? 'Online' : 'Offline';
+  if (A.convPresent(c)) return 'Online';
+  const seen = c.peer ? A.seenAt(c.peer) : undefined;
+  return seen ? lastSeen(seen) : '';
 }
 
 export function home(): string {

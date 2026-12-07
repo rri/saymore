@@ -34,6 +34,7 @@ import { addDeviceNames, myPool, myPub, sign } from './identity.ts';
 import { issueAtHubs, saveIssued, signedInvite } from './invites.ts';
 import { openContent, sealContent } from './keyring.ts';
 import { acceptsAuthor, convTickets, ownTickets, ticketsOf } from './pool.ts';
+import { noteSeen } from './presence.ts';
 import { notifyLevel, rank, visibleKinds } from './rules.ts';
 import { takeDisabledHubs, takeGrant } from './sharing.ts';
 import { type Contact, type Conv, INVITE_TTL_MS, type Msg, type Profile, app, changed, on } from './state.ts';
@@ -239,6 +240,8 @@ export async function ingestMessage(conv: Conv, bytes: Bytes, from: { hub?: HubC
   const pool = hex(m.pool);
   const st = app.pools.get(pool)?.st;
   if (hex(m.conv) !== convId || !conv.members.includes(pool) || !st || !acceptsAuthor(st, m.author, m.ts)) return false;
+  // What they write says when they were last around (UX H1, round 8).
+  if (pool !== myPool()) noteSeen(pool, m.ts);
   const c = from.hub;
   const list = app.msgs.get(convId) ?? [];
   const existing = list.find((x) => x.id === id);

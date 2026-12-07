@@ -8,6 +8,8 @@
 // - A contact is online when one of their devices was heard from in the last 2.5 minutes; a
 //   channel when any other member is. A device that hears from a contact answers right away, at
 //   most every 30 seconds, so both learn quickly.
+// - Otherwise they were last seen when last heard from, or when they last wrote (round 8): kept
+//   across restarts, shown as "Last seen …" (lib/format `lastSeen`).
 // - Hubs see that signals pass and when (THREAT T25), not what they say.
 // Tests: tests/e2e/spec.spec.mjs (presence).
 
@@ -17,12 +19,30 @@ import { convHubs } from '../net/hubs.ts';
 import { activeDevices } from '../proto/pool.ts';
 import { isLocked, myPool } from './identity.ts';
 import { onSignal, sendSignal } from './signals.ts';
+import * as db from '../store/db.ts';
 import { type Conv, app, changed, on } from './state.ts';
 
 export const ONLINE_MS = 150_000;
 const EVERY_MS = 60_000;
-const lastSeen = new Map<string, number>();
+let lastSeen = new Map<string, number>();
 const lastSent = new Map<string, number>();
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+on('load', async () => {
+  lastSeen = new Map(Object.entries((await db.get<Record<string, number>>('kv', 'last-seen')) ?? {}));
+});
+
+/// They were around at `ts` (heard from, or wrote then).
+export function noteSeen(pool: string, ts: number): void {
+  if ((lastSeen.get(pool) ?? 0) >= ts) return;
+  lastSeen.set(pool, Math.min(ts, Date.now()));
+  saveTimer ??= setTimeout(() => {
+    saveTimer = null;
+    void db.put('kv', 'last-seen', Object.fromEntries(lastSeen));
+  }, 2000);
+}
+/// When they were last seen, if ever.
+export const seenAt = (pool: string): number | undefined => lastSeen.get(pool);
 
 export const isOnline = (pool: string, now = Date.now()): boolean => now - (lastSeen.get(pool) ?? 0) < ONLINE_MS;
 /// A 1:1's contact, or any other member of a channel.
@@ -50,7 +70,7 @@ function tick(): void {
 
 onSignal('here', (_c, _from, fromPool, conv) => {
   const was = isOnline(fromPool);
-  lastSeen.set(fromPool, Date.now());
+  noteSeen(fromPool, Date.now());
   if (!was) changed();
   if (Date.now() - (lastSent.get(fromPool) ?? 0) > 30_000 && document.visibilityState === 'visible') announce(conv);
 });
