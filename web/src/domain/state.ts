@@ -132,7 +132,8 @@ export const app = {
     conv: string;
     video: boolean;
     local: MediaStream;
-    peers: Map<string, { pc: RTCPeerConnection; stream: MediaStream | null; pool: string; state: 'connecting' | 'connected' }>;
+    /// `h264`: that device takes H.264 for calls (it said so).
+    peers: Map<string, { pc: RTCPeerConnection; stream: MediaStream | null; pool: string; state: 'connecting' | 'connected'; h264: boolean }>;
     /// This device started it, and it still rings the others.
     outgoing: boolean;
     ringing: boolean;
@@ -140,7 +141,7 @@ export const app = {
     connectedAt?: number;
   },
   /// Calls ringing here, by conversation.
-  incomingCalls: new Map<string, { id: string; from: string; fromKey: Bytes; ts: number; video: boolean }>(),
+  incomingCalls: new Map<string, { id: string; from: string; fromKey: Bytes; ts: number; video: boolean; h264: boolean }>(),
   blobUrls: new Map<string, string>(),
   transfers: new Map<string, { done: number; total: number }>(),
   /// Files on their way out, shown in their conversation until sent (UX C2).

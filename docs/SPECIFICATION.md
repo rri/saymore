@@ -267,7 +267,8 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   that haven't voted. A push service answering 404 or 410 drops the subscription.
 - **Attachments** are uploaded in 64 KiB chunks and checked against their BLAKE3 hash when
   complete; downloads are checked again by the device.
-- **Calls (round 8):** direct device-to-device only, over IPv6 host candidates (no STUN, no relay):
+- **Calls (round 8):** direct device-to-device only, over IPv6 host candidates, or behind IPv4
+  routers the address saymore's own STUN responder reports (round 9; no relay):
   1:1, or a mesh of up to 4 in a channel. A call's id is its record's message id (content 13
   `call`). Signals, sealed like presence (below) and sent through every hub of the conversation:
   `ring` {id, video} to the other members' devices; `accept` {id, sdp offer} from a device that
@@ -285,6 +286,19 @@ inside). Types and fields are listed in `crates/saymore-core/src/frame.rs`. Devi
   frames, 3 otherwise; Opus: 1) ‖ ciphertext and tag ‖ key id[0..8] ‖ device key[0..4] ‖
   counter:u64; nonce = device key[0..4] ‖ counter; associated data = prefix ‖ trailer. Counters
   start at a random value per call; receivers keep a 64-frame replay window per sender.
+  **H.264 (round 9)** frames (Annex B: the frame's type says so, or it begins with a start code)
+  keep clear everything through the first slice NAL (type 1 or 5) header and one byte more;
+  the rest, the trailer and a final 0x01 are escaped as H.264 escapes its own data (0x03 inserted
+  after two zero bytes before any byte ≤ 3, the count continuing from the prefix), so the
+  packetizer finds no start code in them and the frame never ends in zeros; the receiver
+  removes the escapes and the 0x01 before opening.
+- **Call media (round 9):** video codecs are ordered H.264 (constrained baseline, packetization
+  mode 1 first), then VP8, then the rest, in each side's description; between a pair where
+  either end said it doesn't take H.264 (`h264` false in its `ring`, `accept` or `offer`; Firefox),
+  VP8 comes first. Opus is set for voice in each description (mono, `useinbandfec=1`, `usedtx=1`,
+  `maxaveragebitrate=32000`, 20 ms); senders cap voice at 32 kbit/s at high priority and video
+  at 1.5, 0.9 or 0.6 Mbit/s for 1, 2 or 3 others, keeping the frame rate. ICE uses host candidates
+  and one STUN server: `stun:<the app's host>:3478` (saymore-probe), none on localhost.
 - **Limits (hub):** 20 new sessions a minute per /64; 300 frames a second per session (bursts of
   600); shared pools' storage capped at `guest_quota_mb` (default 1024); pool logs capped at
   10,000 operations and 4 MiB.

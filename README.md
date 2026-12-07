@@ -20,7 +20,9 @@ and video calls, real-time and asynchronous. No company's server sits in the mid
   It stores only what it can't read: every message, file and call frame is end-to-end encrypted.
   Inviting someone can share your hub with them, so they need no hub of their own.
 - **The hub rule:** a conversation travels only through hubs belonging to its participants.
-  Nobody else's server is ever on the path: no relays, no STUN/TURN servers, no DNS.
+  Nobody else's server is ever on the path: no relays and no third-party STUN or TURN servers.
+  Calls go device to device; saymore.fyi's own STUN responder helps devices behind IPv4 routers
+  find each other, and sees no more than the site already does (an address).
 - **Identity** is a pool of device keys with quorum-signed changes. Keys never expire, a lost
   device can be suspended from any other device, and a recovery code settles disputes.
 

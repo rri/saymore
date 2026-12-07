@@ -48,10 +48,11 @@ What each part knows and does:
 |---|---|---|---|
 | **Device** | The web app (TypeScript and a Rust core in WebAssembly), installed from saymore.fyi or any mirror of the signed release | One non-extractable signing key in its pool, box keys, conversations, contacts | Talks to a hub outside the conversation's pools |
 | **Hub** | `saymore-hub`, one static Linux binary under systemd, one UDP port (5051–5060) on public IPv6 | One restricted key in its owner's pool; ciphertext of its pools' conversations and attachments | Reads content (it stores only sealed messages), votes in its pool, listens on HTTP |
-| **saymore.fyi** | Caddy serving static files, and `saymore-probe` | Nothing about people | Sees conversations, links, contacts or connection data |
+| **saymore.fyi** | Caddy serving static files, and `saymore-probe` (reachability probe, STUN responder on UDP 3478) | Nothing about people | Sees conversations, links, contacts or call media (its STUN responder learns an address and when a call is set up) |
 | **Side channel** | Whatever people already use: email, another messenger, a QR code | An invite (and sometimes a reply) | Carries anything after the first contact |
 
-There are no relays, STUN or TURN servers, DHTs or DNS lookups on any path. A browser can open
+There are no relays, TURN servers or DHTs on any path, and no third party's STUN server: calls
+ask only saymore.fyi's own STUN responder (round 9) for the address a device's packets come from. A browser can open
 a WebRTC connection to a server whose address, ICE credentials and certificate fingerprint it
 already has (a **ticket**), so devices always connect *out* to hubs; hubs are reachable inbound
 because setup proves it before installing (D39).

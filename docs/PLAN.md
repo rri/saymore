@@ -393,6 +393,7 @@ All done (§16); kept for the record.
 | D49 | Deleting a contact | Hide, or erase | **decided (round 6): erase** the contact, the 1:1 conversation and its attachments on all of your own devices (synced as a tombstone); shared channels stay |
 | D50 | "Online" | Hub connected, or real presence | **decided (round 6): real presence.** While the app is open, devices send contacts a sealed `here` signal about every minute; a contact is online for 2.5 minutes after one arrives. Hubs see the timing (T25) Revised in round 8: when not online, "Last seen …" (heard from or wrote), kept across restarts, so leaving the app reads as normal rather than flaky. |
 | D51 | Notifications when saymore isn't open | none, while-open only, Web Push | **decided (round 7): Web Push, opt-in per device, showing sender and text.** Own hubs push a flagged message (or a call, or an approval) to the identity's devices that aren't on screen, through the browser maker's push service; the payload is the sealed message, which the service worker opens. Generic text with the device lock on. A call start is a sealed `call` message, so it rings devices that aren't open and stays in the conversation |
+| D52 | Call codecs and NAT traversal | defaults; public STUN; self-hosted STUN | **decided (round 9): H.264 first between ends that take it (hardware on phones and most computers; Firefox's is software and pairs with it use VP8), Opus tuned for voice, video capped by call size; saymore.fyi's own STUN responder (saymore-probe, UDP 3478) for devices behind IPv4 routers. No TURN, no third-party STUN.** |
 
 ## 16. Implementation status (2026-12-06)
 
@@ -517,4 +518,10 @@ the list; invites share the inviter's hub by default; setup turns notifications 
 presence shows "Last seen …" instead of "Offline". Known limit: with no relay, a call needs both
 devices to reach each other over IPv6 (no STUN, D3/D4); on an IPv4-only network it ends with
 "The call couldn't connect."
+
+**Round 9 (2026-12-07):** calls prefer H.264 (the frame encryption now handles H.264's NAL
+structure and escaping; checked end to end with two Chromium browsers), VP8 with a Firefox end;
+Opus is set for voice (mono, FEC, DTX, 32 kbit/s) and the microphone marked as speech; video is
+capped by call size and keeps its frame rate; saymore.fyi answers STUN on UDP 3478 (saymore-probe)
+for devices behind IPv4 routers, and the link-by-camera connection uses it too (D52, T40).
 

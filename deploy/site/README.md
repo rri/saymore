@@ -18,10 +18,14 @@ points at the one served.
 
 ## The probe service (D39)
 
-`saymore-probe` (`crates/saymore-probe`) answers `https://saymore.fyi/probe` for hub installers. It runs
+`saymore-probe` (`crates/saymore-probe`) answers `https://saymore.fyi/probe` for hub installers, and
+(round 9) STUN binding requests on UDP 3478, IPv4 and IPv6, so call devices behind IPv4 routers learn
+their public address; it relays nothing and logs nothing. The host's firewall (and the cloud provider's)
+must let UDP 3478 in. It runs
 as `saymore-probe.service` (DynamicUser, sandboxed, no state), behind the `handle /probe` block in
 the Caddyfile. Install or update it as root:
-build the static binary (`cargo build --release -p saymore-probe` in Alpine), then
+build the static binary (`cargo build --release -p saymore-probe` in Alpine, for the server's architecture:
+`podman run --platform linux/amd64 …`), then
 `install -m 755 saymore-probe /usr/local/bin/ && install -m 644 saymore-probe.service /etc/systemd/system/
 && systemctl daemon-reload && systemctl enable --now saymore-probe`. CI doesn't deploy it.
 

@@ -10,13 +10,18 @@
 //! answers at most a few requests per /64 per minute (an in-memory counter, cleared every
 //! minute).
 //!
-//!   saymore-probe [LISTEN]        default 127.0.0.1:8471
+//!   saymore-probe [LISTEN] [--stun ADDR]     LISTEN default 127.0.0.1:8471
+//!
+//! With `--stun ADDR` (saymore.fyi: `[::]:3478`) it also answers STUN binding requests there,
+//! for calls between devices behind IPv4 routers (`stun`, round 9).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod stun;
 
 const PER_MINUTE: u32 = 6;
 
@@ -26,9 +31,22 @@ struct Limits {
 }
 
 fn main() {
-    let listen = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:8471".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut listen = "127.0.0.1:8471".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--stun" {
+            let at = args
+                .get(i + 1)
+                .cloned()
+                .unwrap_or_else(|| "[::]:3478".into());
+            std::thread::spawn(move || stun::serve(&at));
+            i += 2;
+        } else {
+            listen = args[i].clone();
+            i += 1;
+        }
+    }
     let server = TcpListener::bind(&listen).unwrap_or_else(|e| {
         eprintln!("saymore-probe: can't listen on {listen}: {e}");
         std::process::exit(1);

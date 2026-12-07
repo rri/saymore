@@ -45,7 +45,7 @@ cycles at load time.
 | `hub/blobs` | Ciphertext attachments by hash | e2e | T1, T20 |
 | `hub/admin` | The owner's status and settings | e2e | — |
 | `update` | Signed updates: any other build of the release (same version or newer), never an older version | `update::tests` | T36 |
-| `saymore-probe` | Generic reachability probe, /64 only, stateless | probe tests | T35 |
+| `saymore-probe` | Generic reachability probe, /64 only, stateless; STUN binding responder on UDP 3478 (round 9) | probe tests, `stun` tests (RFC 5769) | T35, T40 |
 
 ## Web: layer 0 — pure (`web/src/lib`, `proto`, `crypto`, `media`, `core`, `store`)
 
@@ -59,8 +59,10 @@ cycles at load time.
 | `core/wasm` | The Rust core in WASM: every consensus-critical check | `wire.test.mjs`, `qr.test.mjs` | T10, D17 |
 | `crypto/keys` | Device keys, device lock (PRF), recovery codes | `crypto.test.mjs` | D37, D14 |
 | `crypto/box` | X25519, HKDF, AES-GCM: pair keys, wraps, sealing, files | `crypto.test.mjs` | D41, T1 |
-| `crypto/callframes` | Per-sender frame keys, sealed frames, replay window | `callcrypt.test.mjs` | D46, T2, T4 |
+| `crypto/callframes` | Per-sender frame keys, sealed frames (VP8, Opus, and H.264 with its NAL structure kept and escaped), replay window | `callcrypt.test.mjs` | D46, T2, T4 |
 | `crypto/callworker` | The frame transform in a worker | e2e `flow` | D46 |
+| `media/sdp` | Call codecs and settings: H.264 first (VP8 with Firefox), Opus for voice, video bitrate by call size | `sdp.test.mjs`, e2e `flow` (H.264 negotiated) | D52 |
+| `net/ice` | ICE servers: saymore's own STUN at the app's host, none on localhost | probe `stun` tests | D52, T40 |
 | `media/qr`, `media/fountain` | QR encoder; fountain code | `qr.test.mjs`, `fountain.test.mjs` | D34, D35 |
 | `media/sigil` | Identity pictures | `lib.test.mjs` | T17 |
 | `media/camera` | Viewfinder, code reading, photos | e2e `spec`, visual | K1 |

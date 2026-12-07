@@ -18,6 +18,7 @@ import { replayPool, verify } from '../core/wasm.ts';
 import { signWith } from '../crypto/keys.ts';
 import { type Bytes, concat, eq, hex, unhex } from '../lib/bytes.ts';
 import { Reader } from '../lib/codec.ts';
+import { iceServers } from '../net/ice.ts';
 import { decodeMessage } from '../proto/msg.ts';
 import { Role, decodeOp, encodeOp, isSuspended } from '../proto/pool.ts';
 import * as db from '../store/db.ts';
@@ -304,7 +305,8 @@ const CHUNK = 16 * 1024;
 
 /// One side of a direct connection between two of this identity's devices.
 export class Direct {
-  readonly pc = new RTCPeerConnection({ iceServers: [] });
+  /// IPv6 host candidates, or saymore's own STUN behind IPv4 routers (net/ice).
+  readonly pc = new RTCPeerConnection({ iceServers: iceServers() });
   dc: RTCDataChannel | null = null;
   state: 'new' | 'connecting' | 'open' | 'done' | 'failed' = 'new';
   /// What this device fetched over it, and what the other device reported fetching.

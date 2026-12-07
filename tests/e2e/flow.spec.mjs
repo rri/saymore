@@ -135,6 +135,8 @@ test('the whole flow', async () => {
   await expect.poll(() => remoteVideos(carol), { timeout: 30_000 }).toBe(1);
   await opened(alice);
   await opened(carol);
+  // Two browsers that take it use H.264 (hardware on phones), through the frame encryption.
+  for (const page of [alice, carol]) await expect.poll(() => page.evaluate(() => globalThis.saymoreCallCodecs())).toEqual(['video/H264']);
   await audible(alice);
   await audible(carol);
   await expect(alice.locator('.call-time')).toBeVisible();

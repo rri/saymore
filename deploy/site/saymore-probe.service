@@ -6,7 +6,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/saymore-probe 127.0.0.1:8471
+ExecStart=/usr/local/bin/saymore-probe 127.0.0.1:8471 --stun [::]:3478
 DynamicUser=yes
 Restart=on-failure
 NoNewPrivileges=yes

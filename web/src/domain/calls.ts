@@ -5,8 +5,11 @@
 // - Every frame is sealed per sender (crypto/callframes) in a worker (RTCRtpScriptTransform) or
 //   on this thread (encoded streams); a browser with neither refuses to call (CA1).
 // - Calls are direct between devices only (round 8: no hub relays media): 1:1, or in a channel a
-//   mesh of up to MAX_PARTY people, each connected to each. No ICE servers: devices reach each
-//   other over IPv6 host candidates (D3, D4).
+//   mesh of up to MAX_PARTY people, each connected to each. Devices reach each other over IPv6
+//   host candidates, or behind IPv4 routers through saymore's own STUN responder (net/ice).
+// - Tuned (round 9, media/sdp): H.264 first (hardware on phones and most computers), then VP8;
+//   Opus for voice (mono, FEC, DTX, 32 kbit/s); the microphone marked as speech, the camera as
+//   motion; each video stream capped by the call's size, keeping the frame rate when squeezed.
 // - A call is one `id`: the message id of its record in the conversation (a sealed `call`
 //   message, which also rings devices that aren't open, through a push). Signals for it travel
 //   sealed under the conversation key through every hub of the conversation (T3):
@@ -25,7 +28,9 @@
 
 import { type FrameKeys, type Stats, frameTransform } from '../crypto/callframes.ts';
 import { type Bytes, hex, unhex } from '../lib/bytes.ts';
+import { h264Here, videoBitrate, videoSdp, voiceSdp } from '../media/sdp.ts';
 import { convHubs } from '../net/hubs.ts';
+import { iceServers } from '../net/ice.ts';
 import { Role, isSuspended } from '../proto/pool.ts';
 import * as db from '../store/db.ts';
 import { send } from './convs.ts';
@@ -70,11 +75,43 @@ function signal(conv: Conv, to: Bytes, kind: string, body: Record<string, unknow
 }
 
 /// What the camera and microphone give: a portrait picture on a phone held upright (a landscape
-/// request comes out sideways there), echo cancelled.
-function media(video: boolean): Promise<MediaStream> {
+/// request comes out sideways there); one voice channel, echo cancelled, noise suppressed, level
+/// kept even.
+async function media(video: boolean): Promise<MediaStream> {
   const portrait = typeof innerHeight === 'number' && innerHeight > innerWidth;
-  const picture = { facingMode: 'user', width: { ideal: portrait ? 720 : 1280 }, height: { ideal: portrait ? 1280 : 720 } };
-  return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? picture : false });
+  const picture = { facingMode: 'user', width: { ideal: portrait ? 720 : 1280 }, height: { ideal: portrait ? 1280 : 720 }, frameRate: { ideal: 30 } };
+  const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: video ? picture : false });
+  for (const t of s.getAudioTracks()) t.contentHint = 'speech';
+  for (const t of s.getVideoTracks()) t.contentHint = 'motion';
+  return s;
+}
+
+/// This side's description, with Opus set for voice and, when both ends take it (`h264`, what
+/// the other end said), H.264 first among the video codecs.
+async function setLocal(pc: RTCPeerConnection, d: RTCSessionDescriptionInit, h264: boolean | undefined): Promise<void> {
+  await pc.setLocalDescription({ type: d.type, sdp: videoSdp(voiceSdp(d.sdp ?? ''), h264Here() && h264 === true) });
+}
+
+/// Each sender's limits: voice at 32 kbit/s and first in line; video by the call's size,
+/// keeping its frame rate when the network is tight.
+function tuneSenders(call: NonNullable<typeof app.call>): void {
+  for (const p of call.peers.values()) {
+    for (const s of p.pc.getSenders()) {
+      const kind = s.track?.kind;
+      if (!kind) continue;
+      const params = s.getParameters();
+      if (!params.encodings?.length) continue;
+      const e = params.encodings[0] as RTCRtpEncodingParameters & { priority?: string; networkPriority?: string };
+      if (kind === 'audio') {
+        e.maxBitrate = 32_000;
+        e.priority = e.networkPriority = 'high';
+      } else {
+        e.maxBitrate = videoBitrate(call.peers.size);
+        (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+      }
+      void s.setParameters(params).catch(() => undefined);
+    }
+  }
 }
 
 // ---- frame encryption (D46) -------------------------------------------------------------------
@@ -97,6 +134,18 @@ function encryptMedia(part: RTCRtpSender | RTCRtpReceiver, dir: 'send' | 'recv',
     void s.readable.pipeThrough(frameTransform(dir, kind, () => frameKeys, mainStats)).pipeTo(s.writable);
   }
 }
+
+/// The video codec each connection receives (tests and diagnostics): "video/H264", "video/VP8".
+(globalThis as { saymoreCallCodecs?: () => Promise<string[]> }).saymoreCallCodecs = async () => {
+  const out: string[] = [];
+  for (const p of app.call?.peers.values() ?? []) {
+    const stats = await p.pc.getStats();
+    stats.forEach((r) => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video' && r.codecId) out.push(stats.get(r.codecId)?.mimeType ?? '');
+    });
+  }
+  return out;
+};
 
 /// What the call's frame transform did (for tests and diagnostics).
 (globalThis as { saymoreCallStats?: () => Promise<Stats> }).saymoreCallStats = () => callStats();
@@ -136,10 +185,10 @@ type Peer = Call['peers'] extends Map<string, infer P> ? P : never;
 
 const ringTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function newPeer(call: Call, conv: Conv, device: Bytes, pool: string): RTCPeerConnection {
-  const pc = new RTCPeerConnection({ iceServers: [], ...(callMode() === 'streams' ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
+function newPeer(call: Call, conv: Conv, device: Bytes, pool: string, h264?: boolean): RTCPeerConnection {
+  const pc = new RTCPeerConnection({ iceServers: iceServers(), ...(callMode() === 'streams' ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
   for (const tr of call.local.getTracks()) encryptMedia(pc.addTrack(tr, call.local), 'send', tr.kind as 'audio' | 'video');
-  const peer: Peer = { pc, stream: null, pool, state: 'connecting' };
+  const peer: Peer = { pc, stream: null, pool, state: 'connecting', h264: h264 === true };
   call.peers.set(hex(device), peer);
   pc.ontrack = (e) => {
     encryptMedia(e.receiver, 'recv', e.track.kind as 'audio' | 'video');
@@ -152,6 +201,7 @@ function newPeer(call: Call, conv: Conv, device: Bytes, pool: string): RTCPeerCo
     if (pc.connectionState === 'connected') {
       peer.state = 'connected';
       call.connectedAt ??= Date.now();
+      tuneSenders(call);
     } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
       dropPeer(call, conv, hex(device));
       return;
@@ -166,6 +216,7 @@ function dropPeer(call: Call, conv: Conv, device: string): void {
   if (!p) return;
   p.pc.close();
   call.peers.delete(device);
+  tuneSenders(call);
   // A 1:1 call is over when the other side is gone; a channel call goes on.
   if (conv.kind === 1 || (call.peers.size === 0 && !call.ringing)) endCall(false);
   else changed();
@@ -201,7 +252,7 @@ export async function startCall(convId: string, video: boolean): Promise<void> {
   const rec = await send(convId, { t: 'call', video });
   const call: Call = { id: rec.id, conv: convId, video, local, peers: new Map(), outgoing: true, ringing: true, started: Date.now() };
   app.call = call;
-  for (const k of ringTargets(conv)) signal(conv, k, 'ring', { id: call.id, video });
+  for (const k of ringTargets(conv)) signal(conv, k, 'ring', { id: call.id, video, h264: h264Here() });
   // Nobody answers: stop ringing. In a 1:1 the call is over.
   ringTimers.set(
     call.id,
@@ -226,10 +277,10 @@ async function acceptCall(convId: string): Promise<void> {
   markAnswered(inc.id);
   const call: Call = { id: inc.id, conv: convId, video: inc.video, local, peers: new Map(), outgoing: false, ringing: false, started: Date.now() };
   app.call = call;
-  const pc = newPeer(call, conv, inc.fromKey, inc.from);
-  await pc.setLocalDescription(await pc.createOffer());
+  const pc = newPeer(call, conv, inc.fromKey, inc.from, inc.h264);
+  await setLocal(pc, await pc.createOffer(), inc.h264);
   await waitIce(pc);
-  signal(conv, inc.fromKey, 'accept', { id: call.id, sdp: pc.localDescription!.sdp });
+  signal(conv, inc.fromKey, 'accept', { id: call.id, sdp: pc.localDescription!.sdp, h264: h264Here() });
   // Never left waiting: a call that doesn't connect soon ends, and says so.
   setTimeout(() => {
     if (app.call === call && !call.connectedAt) {
@@ -285,7 +336,7 @@ const peerName = (conv: Conv): string => {
 
 // ---- signals ----------------------------------------------------------------------------------
 
-type Body = { conv: string; id?: string; sdp?: string; video?: boolean; devices?: string[]; answered?: boolean };
+type Body = { conv: string; id?: string; sdp?: string; video?: boolean; devices?: string[]; answered?: boolean; h264?: boolean; h264Devices?: string[] };
 
 async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: Conv, b: Body): Promise<void> {
   if (typeof b.id !== 'string') return;
@@ -294,7 +345,7 @@ async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: C
   switch (kind) {
     case 'ring': {
       if (call || fromPool === myPool() || app.incomingCalls.get(conv.id)?.id === b.id) return;
-      app.incomingCalls.set(conv.id, { id: b.id, from: fromPool, fromKey: from, ts: Date.now(), video: b.video !== false });
+      app.incomingCalls.set(conv.id, { id: b.id, from: fromPool, fromKey: from, ts: Date.now(), video: b.video !== false, h264: b.h264 === true });
       // A ring that loses its cancel (the caller's network gone) still stops.
       setTimeout(() => {
         if (app.incomingCalls.get(conv.id)?.id === b.id) {
@@ -324,26 +375,27 @@ async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: C
         signal(conv, from, 'leave', { id: call.id });
         return;
       }
-      const others = [...call.peers.keys()];
-      const pc = newPeer(call, conv, from, fromPool);
+      const others = [...call.peers.entries()].filter(([, p]) => p.h264).map(([d]) => d);
+      const all = [...call.peers.keys()];
+      const pc = newPeer(call, conv, from, fromPool, b.h264);
       // A 1:1 call is taken: stop ringing (the person's other devices hear it was answered; this
       // one, now a peer, hears nothing).
       if (conv.kind === 1) stopRinging(call, conv, fromPool);
       await refreshCallKeys(conv);
       await pc.setRemoteDescription({ type: 'offer', sdp: b.sdp });
-      await pc.setLocalDescription(await pc.createAnswer());
+      await setLocal(pc, await pc.createAnswer(), b.h264);
       await waitIce(pc);
       signal(conv, from, 'answer', { id: call.id, sdp: pc.localDescription!.sdp });
-      if (others.length) signal(conv, from, 'peers', { id: call.id, devices: others });
+      if (all.length) signal(conv, from, 'peers', { id: call.id, devices: all, h264Devices: others });
       changed();
       return;
     }
     case 'offer': {
       if (!call || !b.sdp || call.peers.has(device) || call.peers.size >= MAX_PARTY - 1) return;
-      const pc = newPeer(call, conv, from, fromPool);
+      const pc = newPeer(call, conv, from, fromPool, b.h264);
       await refreshCallKeys(conv);
       await pc.setRemoteDescription({ type: 'offer', sdp: b.sdp });
-      await pc.setLocalDescription(await pc.createAnswer());
+      await setLocal(pc, await pc.createAnswer(), b.h264);
       await waitIce(pc);
       signal(conv, from, 'answer', { id: call.id, sdp: pc.localDescription!.sdp });
       changed();
@@ -361,10 +413,11 @@ async function onCallSignal(kind: string, from: Bytes, fromPool: string, conv: C
         if (!/^[0-9a-f]{64}$/.test(d) || call.peers.has(d) || d === hex(myPub())) continue;
         const pool = conv.members.find((p) => devicesOf(p).some((x) => hex(x) === d));
         if (!pool) continue;
-        const pc = newPeer(call, conv, unhex(d), pool);
-        await pc.setLocalDescription(await pc.createOffer());
+        const h264 = (b.h264Devices ?? []).includes(d);
+        const pc = newPeer(call, conv, unhex(d), pool, h264);
+        await setLocal(pc, await pc.createOffer(), h264);
         await waitIce(pc);
-        signal(conv, unhex(d), 'offer', { id: call.id, sdp: pc.localDescription!.sdp });
+        signal(conv, unhex(d), 'offer', { id: call.id, sdp: pc.localDescription!.sdp, h264: h264Here() });
       }
       return;
     }
