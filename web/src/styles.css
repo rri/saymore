@@ -66,9 +66,8 @@ html, body { margin: 0; height: 100%; background: var(--canvas); color: var(--fg
 /* No double-tap zoom (pinch zoom stays), no text inflation in landscape, no rubber-banding of the page. */
 html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior: none; }
 #app { height: 100%; }
-/* Where the column fills the screen (phones), the page behind it is the column's colour: iOS paints
-   the root background under the status bar and fades it into the page, which showed as a darker
-   band blurring the top of the bar. */
+/* Where the column fills the screen (phones), the page behind it is the column's colour: iOS uses
+   it to fill under the status bar when it can't take one colour from the top edge (.app::before). */
 @media (max-width: 30rem) { html, body { background: var(--bg); } }
 h1 { font-size: 1.125rem; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 h2 { font-size: 1rem; margin: var(--s6) 0 var(--s2); }
@@ -114,6 +113,10 @@ button.icon:hover:not(:disabled), button.icon:active:not(:disabled) { background
 
 /* ---- the screen: a bar, a scrolling body, a footer of actions ---- */
 .app { height: 100%; max-width: var(--column); margin: 0 auto; overflow-x: clip; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--bg); border-inline: var(--line-w) solid var(--line); }
+/* iOS 26 home-screen apps blur the top of the page under the status bar unless an opaque fixed
+   element spans the top edge (WebKit samples 4-6px down, at the centre): this strip, as tall as
+   the bar's top padding (plus the inset where there is one), so it covers nothing of the bar. */
+.app::before { content: ""; position: fixed; top: 0; left: 0; right: 0; width: min(100%, var(--column)); margin-inline: auto; height: calc(env(safe-area-inset-top) + var(--s2)); background: var(--bg); z-index: 10; pointer-events: none; }
 .screen { height: 100%; display: flex; flex-direction: column; }
 .bar { flex: none; display: flex; align-items: center; gap: var(--s1); min-height: calc(var(--tap) + var(--s4)); padding: var(--s2); border-bottom: var(--line-w) solid var(--line); }
 .bar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s2); }
