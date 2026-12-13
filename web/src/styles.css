@@ -110,6 +110,10 @@ button.icon:hover:not(:disabled), button.icon:active:not(:disabled) { background
 
 /* ---- the screen: a bar, a scrolling body, a footer of actions ---- */
 .app { height: 100%; max-width: var(--column); margin: 0 auto; overflow-x: clip; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: var(--bg); border-inline: var(--line-w) solid var(--line); }
+/* iOS 26 Safari blurs the page under the status bar (its "scroll edge effect") and the blur runs
+   down over the top of the bar. An opaque fixed element on the top edge makes Safari draw a hard
+   edge in that element's colour instead: this strip, the status bar's height plus 1px. */
+.app::before { content: ""; position: fixed; top: 0; left: 0; right: 0; width: min(100%, var(--column)); margin-inline: auto; height: calc(env(safe-area-inset-top) + 1px); background: var(--bg); z-index: 10; pointer-events: none; }
 .screen { height: 100%; display: flex; flex-direction: column; }
 .bar { flex: none; display: flex; align-items: center; gap: var(--s1); min-height: calc(var(--tap) + var(--s4)); padding: var(--s2); border-bottom: var(--line-w) solid var(--line); }
 .bar-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s2); }
